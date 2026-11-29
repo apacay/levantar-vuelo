@@ -13,6 +13,36 @@ defmodule LevantarVuelo.TestCluster do
   def start(count) do
     suffix = System.unique_integer([:positive])
     peers = for i <- 1..count, do: start_peer(:"lv#{i}_#{suffix}")
+    start_apps_and_connect(peers)
+    peers
+  end
+
+  @doc """
+  Vuelve a levantar un nodo que se apagó, con su mismo nombre. Es lo que pasa
+  en Docker cuando el plano de control levanta un contenedor caído: el nodo
+  vuelve con el `ReplicaStore` vacío, pero con su misma identidad, así que el
+  rendezvous hashing lo vuelve a elegir como destino de las mismas copias.
+
+  Devuelve `{peer, nodo}` (el `peer` es nuevo: el anterior quedó inválido).
+  """
+  def restart(node, others) do
+    {peer, ^node} = start_peer(node)
+    # El nodo que vuelve se arranca y se conecta con los demás. `others` puede
+    # todavía incluir la entrada vieja de este mismo nodo (el peer que murió):
+    # se saltea, porque ese peer ya no sirve.
+    alive = Enum.reject(others, fn {_peer, n} -> n == node end)
+    start_apps_and_connect([{peer, node} | alive])
+    {peer, node}
+  end
+
+  # Un nodo más, con nombre nuevo. Es el caso de escalar (ej. de 3 a 4 nodos).
+  def add(others) do
+    {peer, node} = start_peer(:"lv_extra_#{System.unique_integer([:positive])}")
+    start_apps_and_connect([{peer, node} | others])
+    {peer, node}
+  end
+
+  defp start_apps_and_connect(peers) do
     nodes = Enum.map(peers, fn {_peer, node} -> node end)
 
     # Primero la aplicación y después la conexión, como en Docker con libcluster.
@@ -38,9 +68,19 @@ defmodule LevantarVuelo.TestCluster do
   end
 
   defp start_peer(name) do
+    # :peer.start arma el nombre del nodo como "<name>@<host>". Para un nodo que
+    # vuelve (restart/2) llega el nombre completo: nos quedamos con la parte
+    # antes del "@", así el nodo vuelvo a llamarse igual.
+    basename =
+      name
+      |> Atom.to_string()
+      |> String.split("@")
+      |> hd()
+      |> String.to_atom()
+
     {:ok, peer, node} =
       :peer.start(%{
-        name: name,
+        name: basename,
         host: ~c"127.0.0.1",
         longnames: true,
         connection: :standard_io,

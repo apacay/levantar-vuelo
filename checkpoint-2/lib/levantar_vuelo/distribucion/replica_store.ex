@@ -63,6 +63,14 @@ defmodule LevantarVuelo.ReplicaStore do
     end
   end
 
+  @doc """
+  Todas las copias que guarda este nodo, como `%{flight_id => {sello, flight}}`.
+  Es una foto: la usa el `ReplicaKeeper` para saber qué re-replicar.
+  """
+  def copies do
+    GenServer.call(__MODULE__, :copies)
+  end
+
   # ---------------------------------------------------------------------------
   # Callbacks
   # ---------------------------------------------------------------------------
@@ -91,5 +99,9 @@ defmodule LevantarVuelo.ReplicaStore do
 
   def handle_call({:get, flight_id}, _from, copies) do
     {:reply, Map.fetch(copies, flight_id), copies}
+  end
+
+  def handle_call(:copies, _from, copies) do
+    {:reply, copies, copies}
   end
 end

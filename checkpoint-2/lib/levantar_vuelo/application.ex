@@ -30,6 +30,9 @@ defmodule LevantarVuelo.Application do
           # Copias de vuelos de este y otros nodos. Va antes que los FlightServer,
           # que al arrancar le piden la última copia de su vuelo.
           LevantarVuelo.ReplicaStore,
+          # Re-replicación: completa las copias que falten en los otros nodos
+          # (anti-entropía). Va después del ReplicaStore, al que le pregunta qué tiene.
+          LevantarVuelo.ReplicaKeeper,
           # Supervisor distribuido: elige en qué nodo vive cada FlightServer y, si el
           # nodo se cae, lo reinicia en otro. UniformQuorumDistribution además apaga
           # los procesos de un nodo que queda aislado de la mayoría (partición de red).
