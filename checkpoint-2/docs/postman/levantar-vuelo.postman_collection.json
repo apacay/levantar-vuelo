@@ -37,7 +37,7 @@
             "header": [{ "key": "Content-Type", "value": "application/json" }],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"id\": \"{{flight_id}}\",\n  \"airline\": \"Aerolineas Test\",\n  \"origin\": \"EZE\",\n  \"destination\": \"MAD\",\n  \"departs_at\": \"2026-12-20T22:00:00Z\",\n  \"offer_ends_at\": \"2099-01-01T00:00:00Z\",\n  \"capacity\": { \"window\": 2, \"aisle\": 2, \"middle\": 1 }\n}"
+              "raw": "{\n  \"id\": \"{{flight_id}}\",\n  \"airline\": \"Aerolineas Test\",\n  \"aircraft_type\": \"Boeing 737\",\n  \"origin\": \"EZE\",\n  \"destination\": \"MAD\",\n  \"departs_at\": \"2026-12-20T22:00:00Z\",\n  \"offer_ends_at\": \"2099-01-01T00:00:00Z\",\n  \"capacity\": { \"window\": 2, \"aisle\": 2, \"middle\": 1 }\n}"
             },
             "url": { "raw": "{{base_url}}/flights", "host": ["{{base_url}}"], "path": ["flights"] }
           }

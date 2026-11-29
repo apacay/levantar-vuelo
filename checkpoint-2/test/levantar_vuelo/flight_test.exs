@@ -7,6 +7,7 @@ defmodule LevantarVuelo.FlightTest do
     Flight.new(%{
       id: "fl_test",
       airline: "Aerolineas Test",
+      aircraft_type: "Boeing 737",
       origin: "EZE",
       destination: "MAD",
       departs_at: ~U[2026-12-20 22:00:00Z],
@@ -124,6 +125,7 @@ defmodule LevantarVuelo.FlightTest do
         Flight.new(%{
           id: "fl2",
           airline: "Test",
+          aircraft_type: "Airbus 320",
           origin: "EZE",
           destination: "BUE",
           departs_at: ~U[2026-12-20 22:00:00Z],

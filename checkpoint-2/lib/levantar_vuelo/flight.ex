@@ -9,6 +9,7 @@ defmodule LevantarVuelo.Flight do
   defstruct [
     :id,
     :airline,
+    :aircraft_type,
     :origin,
     :destination,
     :departs_at,

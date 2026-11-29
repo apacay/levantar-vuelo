@@ -99,6 +99,7 @@ defmodule LevantarVuelo.ClusterTest do
     attrs = %{
       id: id,
       airline: "AR",
+      aircraft_type: "Boeing 737",
       origin: "EZE",
       destination: "MAD",
       departs_at: ~U[2026-12-20 22:00:00Z],

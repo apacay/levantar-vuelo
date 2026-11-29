@@ -9,6 +9,7 @@ defmodule LevantarVuelo.RouterTest do
   @vuelo %{
     id: "fl_router_post",
     airline: "Aerolineas Test",
+    aircraft_type: "Boeing 737",
     origin: "EZE",
     destination: "MAD",
     departs_at: "2026-12-20T22:00:00Z",
