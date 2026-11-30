@@ -63,6 +63,16 @@ function flightIds(clusterSnapshot) {
 const byName = (list) => new Map((list ?? []).map((x) => [x.name, x]));
 
 /**
+ * Un pod que sigue en la lista pero se paró (docker compose: el contenedor
+ * queda como "exited" con `docker ps -a`, sin IP ni nodo Erlang). No es lo
+ * mismo que un pod de kind que todavía no está listo: ese tiene nodo Erlang y
+ * sigue `Running` (está arrancando, o su /ready espera reparaciones).
+ */
+function stopped(before, after) {
+  return !!before.ready && !after.ready && !after.terminating && !after.erlang_node && !before.terminating;
+}
+
+/**
  * ¿El vuelo se borró entre prev y next? No lo tiene ningún nodo de next, y
  * alguno que lo tenía en prev sigue contestando: no es que se cayeron sus nodos.
  * También si llegó su evento flight_deleted (`deleted`).
@@ -100,6 +110,11 @@ export function deriveEvents(prev, next, { transfers = [], deleted = [] } = {}) 
     }
     for (const [name, b] of before) {
       if (!after.has(name)) add("pod_gone", { pod: name, erlang_node: b.erlang_node, machine: b.machine, after_terminating: !!b.terminating });
+      else if (stopped(b, after.get(name))) {
+        // En docker compose un contenedor parado sigue en la lista (docker ps -a):
+        // se fue igual, aunque nunca pase por "se está borrando"
+        add("pod_gone", { pod: name, erlang_node: b.erlang_node, machine: b.machine, after_terminating: false });
+      }
     }
 
     const mBefore = byName(prev.topology.machines);

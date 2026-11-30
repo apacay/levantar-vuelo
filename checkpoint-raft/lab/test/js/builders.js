@@ -46,11 +46,15 @@ export function cap(utilization, { per_s = 40, rejected = 0, served = Math.round
 
 /** Un pod de la topología. Sin `short`, todavía no tiene IP. */
 export function pod({ name, short = null, machine = "levantar-vuelo-raft-worker", site = "principal", ready = true,
-                      terminating = false, waiting = null, restarts = 0, phase = "Running" } = {}) {
-  const ip = short ? `10.244.${short}` : null;
+                      terminating = false, waiting = null, restarts = 0, phase = "Running",
+                      ip, erlang_node } = {}) {
+  // `ip`/`erlang_node` explícitos ganan sobre lo derivado de `short`; `null` a propósito ("ya no tiene IP")
+  // es distinto de no pasarlos, por eso no sirve `??`.
   return {
     name: name ?? `${site === "contingencia" ? MAIN_APP + "-contingencia" : MAIN_APP}-${short ?? "nuevo"}`,
-    machine, ip, erlang_node: short ? erl(short, site) : null, site, phase, ready, restarts, terminating, waiting,
+    machine, ip: ip !== undefined ? ip : (short ? `10.244.${short}` : null),
+    erlang_node: erlang_node !== undefined ? erlang_node : (short ? erl(short, site) : null),
+    site, phase, ready, restarts, terminating, waiting,
   };
 }
 
