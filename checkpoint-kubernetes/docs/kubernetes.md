@@ -138,7 +138,8 @@ Primero, un vuelo con una compra (la fecha de fin de oferta tiene que ser futura
 
 ```bash
 curl -X POST localhost:4080/flights -H "Content-Type: application/json" -d '{
-  "id": "AR1", "airline": "Aerolineas", "origin": "EZE", "destination": "MAD",
+  "id": "AR1", "airline": "Aerolineas", "aircraft_type": "Boeing 737",
+  "origin": "EZE", "destination": "MAD",
   "departs_at": "2027-01-20T22:00:00Z", "offer_ends_at": "2027-01-10T18:00:00Z",
   "capacity": {"window": 2, "aisle": 2, "middle": 2}}'
 curl -X POST localhost:4080/flights/AR1/reservations -H "Content-Type: application/json" \

@@ -197,6 +197,17 @@ k8s/
 
 Los endpoints del checkpoint 1 siguen igual ([checkpoint-1/README.md](../checkpoint-1/README.md#5-api-http--endpoints-y-ejemplos)). Lo nuevo:
 
+### Publicar un vuelo: `aircraft_type` es obligatorio
+
+El enunciado pide que la aerolínea informe el tipo de avión. Es un campo de texto más en el body de `POST /flights`, y sin él la respuesta es 400. `GET /flights/:id` lo devuelve junto con la aerolínea:
+
+```bash
+curl localhost:4000/flights/AR1
+# → 200 {"id":"AR1","airline":"Aerolineas","aircraft_type":"Boeing 737",
+#        "status":":open","available":{"window":2,"aisle":2,"middle":1},
+#        "reservations_count":0}
+```
+
 ### Ver dónde vive un vuelo
 
 ```bash

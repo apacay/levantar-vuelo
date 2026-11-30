@@ -9,6 +9,7 @@ defmodule LevantarVuelo.RouterTest do
   @vuelo %{
     id: "fl_router_post",
     airline: "Aerolineas Test",
+    aircraft_type: "Boeing 737",
     origin: "EZE",
     destination: "MAD",
     departs_at: "2026-12-20T22:00:00Z",
@@ -54,6 +55,19 @@ defmodule LevantarVuelo.RouterTest do
       conn = conn(:get, "/ready") |> Router.call(@opts)
       assert conn.status == 503
     end
+  end
+
+  # El enunciado pide que la aerolínea informe el tipo de avión: si es
+  # obligatorio al publicar, tiene que poder leerse después.
+  test "GET /flights/:id devuelve la aerolínea y el tipo de avión" do
+    conn(:post, "/flights", %{@vuelo | id: "fl_router_avion"}) |> Router.call(@opts)
+
+    conn = conn(:get, "/flights/fl_router_avion") |> Router.call(@opts)
+    assert conn.status == 200
+
+    body = Jason.decode!(conn.resp_body)
+    assert body["airline"] == "Aerolineas Test"
+    assert body["aircraft_type"] == "Boeing 737"
   end
 
   test "un body inválido devuelve 400 con un mensaje" do
