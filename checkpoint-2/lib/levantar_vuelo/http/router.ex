@@ -39,6 +39,8 @@ defmodule LevantarVuelo.Router do
       {:ok, flight} ->
         body = %{
           id: flight.id,
+          airline: flight.airline,
+          aircraft_type: flight.aircraft_type,
           status: inspect(flight.status),
           available: flight.available,
           reservations_count: map_size(flight.reservations)

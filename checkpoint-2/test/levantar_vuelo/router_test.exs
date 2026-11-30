@@ -30,6 +30,19 @@ defmodule LevantarVuelo.RouterTest do
     assert conn.status == 409
   end
 
+  # El enunciado pide que la aerolínea informe el tipo de avión: si es
+  # obligatorio al publicar, tiene que poder leerse después.
+  test "GET /flights/:id devuelve la aerolínea y el tipo de avión" do
+    conn(:post, "/flights", %{@vuelo | id: "fl_router_avion"}) |> Router.call(@opts)
+
+    conn = conn(:get, "/flights/fl_router_avion") |> Router.call(@opts)
+    assert conn.status == 200
+
+    body = Jason.decode!(conn.resp_body)
+    assert body["airline"] == "Aerolineas Test"
+    assert body["aircraft_type"] == "Boeing 737"
+  end
+
   # Antes un body incompleto rompía un pattern match y la respuesta era 500
   test "un body inválido devuelve 400 con un mensaje" do
     conn = conn(:post, "/flights", Map.delete(@vuelo, :airline)) |> Router.call(@opts)
