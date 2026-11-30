@@ -148,6 +148,62 @@ defmodule LevantarVuelo.FlightServerTest do
     end
   end
 
+  describe "métricas" do
+    setup do
+      LevantarVuelo.Metrics.reset()
+      :ok
+    end
+
+    test "cada operación sobre el vuelo se cuenta por operación y resultado", %{flight_id: id} do
+      m = LevantarVuelo.Metrics
+      {:ok, _} = FlightServer.get(id)
+      {:ok, _} = FlightServer.reserve(id, "u1", "r1")
+      {:ok, _} = FlightServer.assign_seats(id, "r1", [:window])
+
+      assert m.get(:flight_operations, flight_id: id, op: "get", result: "ok") == 1
+      assert m.get(:flight_operations, flight_id: id, op: "reserve", result: "ok") == 1
+      assert m.get(:flight_operations, flight_id: id, op: "assign_seats", result: "ok") == 1
+    end
+
+    test "un error de negocio se cuenta como error, no como ok", %{flight_id: id} do
+      m = LevantarVuelo.Metrics
+      # Una reserva que no existe es un error de negocio (422), no una falla
+      assert {:error, :reservation_not_found} = FlightServer.assign_seats(id, "r_inex", [:window])
+
+      assert m.get(:flight_operations, flight_id: id, op: "assign_seats", result: "error") == 1
+      assert m.get(:flight_operations, flight_id: id, op: "assign_seats", result: "ok") == 0
+    end
+
+    test "un vuelo que se agota se cuenta como cerrado por sold_out", %{flight_id: id} do
+      m = LevantarVuelo.Metrics
+      # El vuelo tiene 1 window y 1 aisle: hay que ocupar los dos para agotarlo
+      FlightServer.reserve(id, "u1", "r1")
+      FlightServer.reserve(id, "u2", "r2")
+      {:ok, _} = FlightServer.assign_seats(id, "r1", [:window])
+      {:ok, _} = FlightServer.assign_seats(id, "r2", [:aisle])
+
+      assert m.get(:flights_closed, reason: "sold_out") == 1
+    end
+
+    test "un vuelo que vence se cuenta como cerrado por expired" do
+      start_supervised!(
+        {FlightServer,
+         %{vuelo_attrs("fl_metrica_expira") | offer_ends_at: DateTime.add(DateTime.utc_now(), 50, :millisecond)}},
+        id: :fl_metrica_expira
+      )
+
+      Process.sleep(150)
+
+      assert LevantarVuelo.Metrics.get(:flights_closed, reason: "expired") == 1
+    end
+
+    test "una escritura confirmada en réplicas se cuenta como ok", %{flight_id: id} do
+      {:ok, _} = FlightServer.reserve(id, "u1", "r1")
+      assert LevantarVuelo.Metrics.get(:replication_writes, result: "ok") >= 1
+      assert LevantarVuelo.Metrics.get(:replication_writes, result: "no_quorum") == 0
+    end
+  end
+
   describe "límite de mailbox" do
     setup do
       previous = Application.get_env(:levantar_vuelo, :flight_max_mailbox)
