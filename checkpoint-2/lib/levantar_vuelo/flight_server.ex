@@ -65,8 +65,13 @@ defmodule LevantarVuelo.FlightServer do
   # Se distinguen mirando si este nodo guarda una copia: un vuelo que existió
   # dejó su copia en las réplicas. Sin quórum (1 de 3 vivos) este nodo es una de
   # ellas, que es justo cuando pasa el caso.
+  #
+  # Es una respuesta local y aproximada, con dos límites conocidos (ver
+  # docs/tradeoffs.md): con más nodos que `factor` el nodo que atiende puede no
+  # ser réplica de este vuelo y contestar 404 aunque se esté recuperando, y un
+  # vuelo huérfano (el que Horde nunca supo que existía) queda en 503 fijo.
   defp not_found_or_recovering(flight_id) do
-    case Map.has_key?(ReplicaStore.copies(), flight_id) do
+    case ReplicaStore.has?(flight_id) do
       true -> {:error, :no_quorum}
       false -> {:error, :not_found}
     end
@@ -229,6 +234,23 @@ defmodule LevantarVuelo.FlightServer do
   def handle_info(:offer_expired, state), do: {:noreply, state}
 
   def handle_info(:recover, state), do: recover(state)
+
+  # Este proceso ya no cuenta nada para este vuelo: se borran sus series para
+  # que no queden en ETS ni en /metrics para siempre.
+  #
+  # Corre en la baja ordenada, que es el caso que importa: el vuelo se retira
+  # por fencing ({:stop, {:shutdown, :stale_epoch}}) porque el primario ahora
+  # vive en otro nodo, y es ese nodo el que cuenta sus operaciones.
+  #
+  # No corre si el proceso muere de golpe (este GenServer no atrapa exits), y
+  # ahí no hace falta: si se cae y Horde lo reinicia en este mismo nodo, el
+  # proceso nuevo sigue usando las mismas series; y si se cae el nodo entero,
+  # las tablas se van con él.
+  @impl true
+  def terminate(_reason, state) do
+    Metrics.forget_flight(state.attrs.id)
+    :ok
+  end
 
   # ---------------------------------------------------------------------------
   # Réplica (ver docs/plan.md, sección 3)

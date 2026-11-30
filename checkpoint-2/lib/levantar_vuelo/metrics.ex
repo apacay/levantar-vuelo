@@ -12,6 +12,15 @@ defmodule LevantarVuelo.Metrics do
 
   Todo es por nodo: el total del cluster se obtiene en PromQL con `sum(...)`.
   Este proceso es el dueño de las tablas (si muere, se crean de nuevo vacías).
+
+  ## Nunca voltea al que cuenta
+
+  Entre que este proceso muere y el supervisor lo reinicia, las tablas no
+  existen y `:ets` levanta `ArgumentError`. Las funciones de este módulo lo
+  atrapan y devuelven el valor neutro (`:ok` o 0): quien cuenta es el router o
+  un `FlightServer`, y un contador perdido no puede voltear un pedido. Sin eso,
+  un `FlightServer` se caería *después* de haber replicado el cambio y *sin*
+  contestarle al cliente, que vería un error por una reserva confirmada.
   """
   use GenServer
 
@@ -42,6 +51,9 @@ defmodule LevantarVuelo.Metrics do
   def inc(name, labels \\ [], n \\ 1) when is_integer(n) and n >= 0 do
     :ets.update_counter(@counters, key(name, labels), {2, n}, {key(name, labels), 0})
     :ok
+  rescue
+    # Las tablas no están: ver "Nunca voltea al que cuenta" en el moduledoc
+    ArgumentError -> :ok
   end
 
   @doc "Valor actual de un contador."
@@ -51,6 +63,8 @@ defmodule LevantarVuelo.Metrics do
       [{_, value}] -> value
       [] -> 0
     end
+  rescue
+    ArgumentError -> 0
   end
 
   @doc "Agrega `value` al resumen `name` (suma y cantidad) para esa serie."
@@ -61,6 +75,8 @@ defmodule LevantarVuelo.Metrics do
     k = key(name, labels)
     :ets.update_counter(@sums, k, [{2, to_sum_unit(value)}, {3, 1}], {k, 0, 0})
     :ok
+  rescue
+    ArgumentError -> :ok
   end
 
   @doc "Suma de las observaciones de esa serie, en las unidades originales."
@@ -70,6 +86,8 @@ defmodule LevantarVuelo.Metrics do
       [{_, sum, _count}] -> from_sum_unit(sum)
       [] -> 0
     end
+  rescue
+    ArgumentError -> 0
   end
 
   @doc "Cantidad de observaciones de esa serie."
@@ -79,6 +97,29 @@ defmodule LevantarVuelo.Metrics do
       [{_, _sum, count}] -> count
       [] -> 0
     end
+  rescue
+    ArgumentError -> 0
+  end
+
+  @doc """
+  Borra las series de un vuelo (las que llevan `flight_id` en los labels).
+
+  La llama el `FlightServer` al terminar: los contadores por vuelo no se
+  reutilizan nunca, así que sin esto las filas de un vuelo que ya no existe
+  quedarían en ETS y en `/metrics` para siempre. Prometheus maneja bien que una
+  serie desaparezca (la marca stale).
+  """
+  @spec forget_flight(String.t()) :: :ok
+  def forget_flight(flight_id) do
+    Enum.each([@counters, @sums], fn table ->
+      table
+      |> :ets.tab2list()
+      |> Enum.map(&elem(&1, 0))
+      |> Enum.filter(fn {_name, labels} -> labels[:flight_id] == flight_id end)
+      |> Enum.each(&:ets.delete(table, &1))
+    end)
+  rescue
+    ArgumentError -> :ok
   end
 
   @doc "Vuelve a 0 todos los contadores y resúmenes. Para tests."
@@ -86,6 +127,8 @@ defmodule LevantarVuelo.Metrics do
   def reset do
     Enum.each([@counters, @sums], &:ets.delete_all_objects/1)
     :ok
+  rescue
+    ArgumentError -> :ok
   end
 
   @doc "El texto de exposición de Prometheus con todas las métricas de este nodo."
@@ -179,7 +222,7 @@ defmodule LevantarVuelo.Metrics do
       end),
       "# HELP levantar_replicas_in_memory Copias guardadas en el ReplicaStore de este nodo",
       "# TYPE levantar_replicas_in_memory gauge",
-      "levantar_replicas_in_memory #{map_size(ReplicaStore.copies())}",
+      "levantar_replicas_in_memory #{ReplicaStore.count()}",
       "# HELP levantar_nodes_connected Otros nodos del cluster visibles desde este",
       "# TYPE levantar_nodes_connected gauge",
       "levantar_nodes_connected #{length(Node.list())}"
@@ -208,9 +251,6 @@ defmodule LevantarVuelo.Metrics do
   end
 
   # Las series de una métrica que existen en la tabla, ordenadas por labels.
-  # La clave de cada fila es {métrica, labels}: el segundo elemento de la tupla
-  # es el valor (o {suma, cantidad} en la tabla de resúmenes).
-  # Las series de una métrica que existen en la tabla, ordenadas por labels.
   # Cada fila empieza con la clave {métrica, labels}; lo que sigue es el valor
   # (o {suma, cantidad} en la tabla de resúmenes, que tiene un elemento más).
   defp series(name, table) do
@@ -219,6 +259,8 @@ defmodule LevantarVuelo.Metrics do
     |> Enum.filter(fn {n, _labels} -> n == name end)
     |> Enum.map(fn {_n, labels} -> labels end)
     |> Enum.sort()
+  rescue
+    ArgumentError -> []
   end
 
   # Una muestra: nombre{labels} valor. Sin labels, sin llaves.

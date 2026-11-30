@@ -202,6 +202,23 @@ defmodule LevantarVuelo.FlightServerTest do
       assert LevantarVuelo.Metrics.get(:replication_writes, result: "ok") >= 1
       assert LevantarVuelo.Metrics.get(:replication_writes, result: "no_quorum") == 0
     end
+
+    # Sin esto, las series de cada vuelo quedan en ETS y en /metrics para
+    # siempre: los contadores por vuelo no se reutilizan nunca.
+    test "cuando el proceso del vuelo termina, sus series se borran" do
+      m = LevantarVuelo.Metrics
+      id = "fl_metrica_poda"
+      {:ok, pid} = FlightServer.start_link(vuelo_attrs(id))
+
+      {:ok, _} = FlightServer.get(id)
+      assert m.get(:flight_operations, flight_id: id, op: "get", result: "ok") == 1
+
+      # Una baja ordenada: es la que pasa cuando el vuelo se retira por fencing
+      # porque otro nodo quedó primario (ahí cuenta el nodo nuevo, no este).
+      :ok = GenServer.stop(pid)
+
+      assert m.get(:flight_operations, flight_id: id, op: "get", result: "ok") == 0
+    end
   end
 
   describe "límite de mailbox" do
