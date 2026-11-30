@@ -29,6 +29,19 @@ test("un pod nuevo, uno que se empieza a borrar y uno que ya no está", () => {
   assert.equal(deriveEvents(a, d).find((e) => e.type === "pod_gone").data.after_terminating, false);
 });
 
+// En docker compose un contenedor matado no sale de la lista: `docker ps -a` lo
+// sigue mostrando, con State "exited" y sin IP (ver Lab.Infra.Compose.pod/3).
+// El pod "se fue" igual, y el experimento de reemplazo de copia espera ese evento.
+test("compose: un contenedor que queda en la lista pero parado se fue igual", () => {
+  const a = cluster({ lab_at: 1000, infra: "compose" }).data;
+  const b = cluster({ lab_at: 2000, infra: "compose",
+                      podOverrides: { "3.2": { ready: false, phase: "exited", ip: null, erlang_node: null } } }).data;
+  const evs = deriveEvents(a, b);
+  assert.deepEqual(types(evs), ["pod_gone"]);
+  assert.equal(evs[0].data.pod, "levantar-vuelo-3.2");
+  assert.equal(evs[0].data.after_terminating, false, "en compose no pasa por 'se está borrando'");
+});
+
 test("todos llevan derived, source y la hora del estado nuevo", () => {
   const a = cluster({ lab_at: 1000 }).data;
   const b = cluster({ lab_at: 2000, extraPods: [pod({ name: "x" })] }).data;
