@@ -28,7 +28,7 @@ function validarConfig(config) {
   if (typeof config !== 'object' || config === null) {
     throw new Error(`config inválida: se esperaba un objeto, llegó ${mostrar(config)}`);
   }
-  const { kind, rate, limit, seats } = config;
+  const { kind, rate, limit, flightId, seats } = config;
 
   if (kind !== RESERVE && kind !== SEATS) {
     throw new Error(`kind inválido: debe ser "reserve" o "seats", llegó ${mostrar(kind)}`);
@@ -39,12 +39,17 @@ function validarConfig(config) {
   if (!Number.isInteger(limit) || limit < 1) {
     throw new Error(`limit inválido: debe ser un entero mayor o igual a 1, llegó ${mostrar(limit)}`);
   }
+  if (typeof flightId !== 'string' || flightId.trim() === '') {
+    throw new Error(`flightId inválido: debe ser un texto no vacío, llegó ${mostrar(flightId)}`);
+  }
   if (kind === SEATS && (!Array.isArray(seats) || seats.length === 0)) {
     throw new Error('seats inválido: con kind "seats" hace falta un array con al menos un asiento');
   }
 }
 
-// Crea el estado interno de una tanda.
+// Crea el estado interno de una tanda. `nextDue` es, en ms desde `startedAt`,
+// el deadline del próximo token a emitir: el token n vence a los
+// (n-1) * 1000 / rate, así que el primero vence en t=0.
 function crearTanda(id, config, startedAt) {
   return {
     id,
@@ -59,6 +64,7 @@ function crearTanda(id, config, startedAt) {
     byStatus: {},
     byReason: {},
     startedAt,
+    nextDue: 0,
     finishedAt: null,
     stopped: false,
     timer: null,
@@ -85,9 +91,19 @@ function snapshotDe(tanda) {
   };
 }
 
-// Suma uno a `contador[clave]` (crea la clave si no existe).
+// Suma uno a `contador[clave]`. Las claves vienen del servidor (`body.reason`)
+// y pueden chocar con el prototipo: "constructor" ya existe heredada (por eso
+// se mira `Object.hasOwn`) y "__proto__" al asignarse con `=` no crea una
+// propiedad propia sino que dispara el setter del prototipo (por eso se usa
+// `defineProperty`, que en las demás claves es equivalente a asignar).
 function sumar(contador, clave) {
-  contador[clave] = (contador[clave] ?? 0) + 1;
+  const valor = Object.hasOwn(contador, clave) ? contador[clave] + 1 : 1;
+  Object.defineProperty(contador, clave, {
+    value: valor,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
 }
 
 // Registra el resultado de un pedido en los contadores de la tanda.
@@ -171,10 +187,15 @@ export function createLoadGen({ sender, setIntervalFn = setInterval, clearInterv
     tanda.finishedAt = Date.now();
   }
 
+  // Deadline acumulado: cada token tiene su hora de vencimiento y el tick
+  // emite todos los vencidos. Así la tasa promedio es la configurada aunque
+  // el timer se demore (en Windows un setInterval(1) tarda ~15 ms): un tick
+  // atrasado emite el atraso entero en una ráfaga.
   function tick(tanda) {
-    const porTick = Math.ceil((tanda.rate * TICK_MS) / MS_POR_SEGUNDO);
-    for (let i = 0; i < porTick && tanda.sent < tanda.limit; i++) {
+    const transcurrido = Date.now() - tanda.startedAt;
+    while (tanda.nextDue <= transcurrido && tanda.sent < tanda.limit) {
       lanzarToken(tanda);
+      tanda.nextDue += MS_POR_SEGUNDO / tanda.rate;
     }
     if (tanda.sent >= tanda.limit) {
       frenar(tanda);
@@ -187,13 +208,20 @@ export function createLoadGen({ sender, setIntervalFn = setInterval, clearInterv
     const id = `t${tandas.size + 1}`;
     const tanda = crearTanda(id, config, Date.now());
     tandas.set(id, tanda);
-    tanda.timer = setIntervalFn(() => tick(tanda), TICK_MS);
+    try {
+      tanda.timer = setIntervalFn(() => tick(tanda), TICK_MS);
+    } catch (error) {
+      // Sin timer la tanda nunca emitiría: no la dejamos en la lista.
+      tandas.delete(id);
+      throw error;
+    }
     return id;
   }
 
   function stop(id) {
     const tanda = tandas.get(id);
-    if (!tanda) return;
+    // Una tanda que ya terminó (por el limit) no pasa a stopped.
+    if (!tanda || tanda.finishedAt !== null) return;
     tanda.stopped = true;
     frenar(tanda);
     // Si no queda nada en vuelo, nadie más va a cerrar la tanda.
