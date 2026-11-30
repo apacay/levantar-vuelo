@@ -3,7 +3,7 @@ defmodule LevantarVuelo.ClusterTest do
   # TestCluster. Son más lentos que el resto (unos segundos cada uno).
   use ExUnit.Case, async: false
 
-  alias LevantarVuelo.{Alert, AlertIndex, FlightServer, ReplicaKeeper, TestCluster}
+  alias LevantarVuelo.{Alert, AlertIndex, FlightServer, Metrics, ReplicaKeeper, TestCluster}
   alias LevantarVuelo.TestCluster.Listener
 
   @moduletag :cluster
@@ -184,6 +184,36 @@ defmodule LevantarVuelo.ClusterTest do
       copies = TestCluster.call(extra, LevantarVuelo.ReplicaStore, :copies, [])
       Enum.all?(expected, &Map.has_key?(copies, &1))
     end)
+  end
+
+  # El otro lado del keeper: cuando no falta nada, no tiene que hacer nada.
+  # Antes reenviaba todas las copias en cada paso sin mirar qué tenía cada
+  # destino: loggeaba "copias completadas" cada 5 s en un cluster sano, movía
+  # el Flight entero por la red y contaba esas escrituras en
+  # levantar_replication_writes_total.
+  test "con las copias completas el keeper no escribe nada", %{peers: peers} do
+    [{p1, _} | _] = peers
+    id = create_flight(p1, %{window: 2, aisle: 2, middle: 2})
+    {:ok, "r1"} = TestCluster.call(p1, FlightServer, :reserve, [id, "u1", "r1"])
+
+    # Una primera pasada completa lo que pudiera faltar
+    eventually(fn ->
+      Enum.all?(peers, fn {peer, _} -> TestCluster.call(peer, ReplicaKeeper, :check, []) == 0 end)
+    end)
+
+    escrituras = fn ->
+      for {peer, _} <- peers,
+          do: TestCluster.call(peer, Metrics, :get, [:replication_writes, [result: "ok"]])
+    end
+
+    antes = escrituras.()
+
+    # Nada cambió desde la pasada anterior: no hay nada que completar
+    for {peer, _} <- peers do
+      assert TestCluster.call(peer, ReplicaKeeper, :check, []) == 0
+    end
+
+    assert escrituras.() == antes
   end
 
   defp has_copy?(peer, id) do

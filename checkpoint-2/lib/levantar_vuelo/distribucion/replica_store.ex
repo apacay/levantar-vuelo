@@ -72,11 +72,46 @@ defmodule LevantarVuelo.ReplicaStore do
   end
 
   @doc """
+  Los sellos que tiene cada nodo para este vuelo, como `%{nodo => sello}`. Un
+  nodo que no contestó, o que no tiene la copia, no aparece.
+
+  Solo el sello: no copia el vuelo. La usa el `ReplicaKeeper` para saber a
+  quién le falta antes de mandar nada.
+  """
+  def stamps(nodes, flight_id) do
+    {replies, _sin_respuesta} =
+      GenServer.multi_call(nodes, __MODULE__, {:stamp, flight_id}, Replicas.timeout())
+
+    for {node, {:ok, stamp}} <- replies, into: %{}, do: {node, stamp}
+  end
+
+  @doc """
   Todas las copias que guarda este nodo, como `%{flight_id => {sello, flight}}`.
-  Es una foto: la usa el `ReplicaKeeper` para saber qué re-replicar.
+  Es una foto: la usa el `ReplicaKeeper`, que necesita los vuelos enteros para
+  reenviarlos. Para preguntar por una sola clave están `has?/1` y `count/0`,
+  que no copian nada.
   """
   def copies do
     GenServer.call(__MODULE__, :copies)
+  end
+
+  @doc """
+  Si este nodo guarda una copia de este vuelo. Se resuelve adentro del
+  GenServer: no copia el mapa (ver `copies/0`). Está en el camino de cada 404.
+
+  Si el ReplicaStore no contesta devuelve `false`: no se puede afirmar que el
+  vuelo exista, así que vale lo mismo que no tener la copia.
+  """
+  def has?(flight_id) do
+    case LevantarVuelo.SafeCall.call(__MODULE__, {:has?, flight_id}) do
+      {:error, _reason} -> false
+      result -> result
+    end
+  end
+
+  @doc "Cuántas copias guarda este nodo. No copia el mapa (ver `copies/0`)."
+  def count do
+    GenServer.call(__MODULE__, :count)
   end
 
   # ---------------------------------------------------------------------------
@@ -109,7 +144,23 @@ defmodule LevantarVuelo.ReplicaStore do
     {:reply, Map.fetch(copies, flight_id), copies}
   end
 
+  # Solo el sello, sin el vuelo: lo que necesita el ReplicaKeeper para comparar.
+  def handle_call({:stamp, flight_id}, _from, copies) do
+    case copies do
+      %{^flight_id => {stamp, _flight}} -> {:reply, {:ok, stamp}, copies}
+      _ -> {:reply, :error, copies}
+    end
+  end
+
   def handle_call(:copies, _from, copies) do
     {:reply, copies, copies}
+  end
+
+  def handle_call({:has?, flight_id}, _from, copies) do
+    {:reply, Map.has_key?(copies, flight_id), copies}
+  end
+
+  def handle_call(:count, _from, copies) do
+    {:reply, map_size(copies), copies}
   end
 end

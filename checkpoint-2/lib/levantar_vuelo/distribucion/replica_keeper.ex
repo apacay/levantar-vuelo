@@ -46,7 +46,10 @@ defmodule LevantarVuelo.ReplicaKeeper do
     GenServer.start_link(__MODULE__, nil, name: __MODULE__)
   end
 
-  @doc "Revisa ahora. Devuelve cuántas copias mandó. Lo usan los tests y la consola."
+  @doc """
+  Revisa ahora. Devuelve cuántas copias faltaban y se completaron: 0 si no
+  faltaba ninguna. Lo usan los tests y la consola.
+  """
   def check, do: GenServer.call(__MODULE__, :check, :timer.seconds(30))
 
   @impl true
@@ -79,17 +82,50 @@ defmodule LevantarVuelo.ReplicaKeeper do
       sent =
         ReplicaStore.copies()
         |> Enum.map(fn {flight_id, {stamp, flight}} ->
-          target = Replicas.nodes_for(flight_id, nodes)
-          # Sin quórum no se puede completar nada: se reintenta en el próximo tick
-          case ReplicaStore.replicate(target, flight_id, stamp, flight) do
-            {:ok, saved} -> Enum.count(target, &(&1 in saved)) - 1
-            _error -> 0
-          end
+          complete(flight_id, stamp, flight, nodes)
         end)
         |> Enum.sum()
 
       if sent > 0, do: Logger.info("ReplicaKeeper: #{sent} copias completadas")
       sent
     end
+  end
+
+  # Completa una copia. Primero pregunta los sellos (sin traer los vuelos) y
+  # recién escribe si a alguien le falta: con todo completo no escribe nada,
+  # ni infla `levantar_replication_writes_total`.
+  #
+  # Devuelve cuántas de las copias que faltaban quedaron guardadas.
+  defp complete(flight_id, stamp, flight, nodes) do
+    target = Replicas.nodes_for(flight_id, nodes)
+
+    case missing(target, flight_id, stamp) do
+      [] ->
+        0
+
+      missing ->
+        # La escritura va a todos los destinos, no solo a los que les falta:
+        # así sigue pasando por el fencing de cada uno (una época más nueva en
+        # cualquiera rechaza con :stale_epoch y esta copia se descarta).
+        # Sin quórum no se completa nada: se reintenta en el próximo tick.
+        case ReplicaStore.replicate(target, flight_id, stamp, flight) do
+          {:ok, saved} -> Enum.count(missing, &(&1 in saved))
+          _error -> 0
+        end
+    end
+  end
+
+  # Los destinos que no tienen esta copia (o tienen una más vieja). Un nodo que
+  # no contestó cuenta como que le falta: si sigue sin contestar, la escritura
+  # tampoco va a traer su ACK y no se cuenta como completada.
+  defp missing(target, flight_id, stamp) do
+    stamps = ReplicaStore.stamps(target, flight_id)
+
+    Enum.reject(target, fn node ->
+      case Map.fetch(stamps, node) do
+        {:ok, seen} -> seen >= stamp
+        :error -> false
+      end
+    end)
   end
 end

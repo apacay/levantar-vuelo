@@ -49,4 +49,31 @@ defmodule LevantarVuelo.ReplicaStoreTest do
     assert ReplicaStore.replicate(nadie, id, {1, 1}, :v1) == {:error, :no_quorum}
     assert ReplicaStore.fetch_latest(nadie, id) == {:error, :no_quorum}
   end
+
+  # Preguntas de una sola clave. Existen para no traer el mapa entero (que trae
+  # cada vuelo con sus reservas) a quien solo necesita un dato: has?/1 está en
+  # el camino de cada 404 y count/0 en cada scrape de /metrics.
+  describe "consultas que no copian el mapa" do
+    test "has? dice si este nodo guarda la copia", %{id: id, nodes: nodes} do
+      refute ReplicaStore.has?(id)
+      {:ok, _} = ReplicaStore.replicate(nodes, id, {1, 1}, :v1)
+      assert ReplicaStore.has?(id)
+    end
+
+    test "count cuenta las copias de este nodo", %{id: id, nodes: nodes} do
+      antes = ReplicaStore.count()
+      {:ok, _} = ReplicaStore.replicate(nodes, id, {1, 1}, :v1)
+      assert ReplicaStore.count() == antes + 1
+    end
+
+    test "stamps devuelve el sello de cada nodo que la tiene", %{id: id, nodes: nodes} do
+      assert ReplicaStore.stamps(nodes, id) == %{}
+
+      {:ok, _} = ReplicaStore.replicate(nodes, id, {1, 7}, :v7)
+      assert ReplicaStore.stamps(nodes, id) == %{node() => {1, 7}}
+
+      # Un nodo que no contesta no aparece: para el keeper es "le falta"
+      assert ReplicaStore.stamps([:"nadie@ningun-lado"], id) == %{}
+    end
+  end
 end
