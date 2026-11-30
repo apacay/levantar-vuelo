@@ -33,6 +33,10 @@ defmodule LevantarVuelo.Application do
           # Re-replicación: completa las copias que falten en los otros nodos
           # (anti-entropía). Va después del ReplicaStore, al que le pregunta qué tiene.
           LevantarVuelo.ReplicaKeeper,
+          # Métricas del nodo para Prometheus (GET /metrics). Es dueño de las tablas
+          # ETS donde el router y los FlightServer cuentan; va después del
+          # ReplicaStore, al que le pregunta cuántas copias hay en cada scrape.
+          LevantarVuelo.Metrics,
           # Supervisor distribuido: elige en qué nodo vive cada FlightServer y, si el
           # nodo se cae, lo reinicia en otro. UniformQuorumDistribution además apaga
           # los procesos de un nodo que queda aislado de la mayoría (partición de red).
