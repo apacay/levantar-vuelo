@@ -1,0 +1,16 @@
+# Alertmanager: recibe las alertas que disparan las reglas de Prometheus.
+# No manda ninguna notificacion (sin mail, Slack ni webhook): es solo para ver
+# las alertas activas, agrupadas, en su pantalla (http://localhost:9093).
+# Alertmanager no arranca si el receiver del route no esta declarado, por eso
+# hay un receiver "por-defecto" vacio.
+global: {}
+
+route:
+  receiver: por-defecto
+  group_by: [alertname]
+  group_wait: 5s
+  group_interval: 10s
+  repeat_interval: 1h
+
+receivers:
+  - name: por-defecto

@@ -1,0 +1,98 @@
+# Reglas de alerta: picos de demanda sobre el cluster de vuelos.
+#
+# Todo se mide sobre lo que expone GET /metrics en cada nodo (ver
+# docs/tradeoffs.md, seccion 14). "for" es cuanto tiempo tiene que cumplirse
+# la condicion antes de que dispare: evita que un pico de un instante
+# (una sola lectura) prenda la alarma.
+groups:
+  - name: levantar-picos
+    rules:
+      # La señal mas directa de saturacion: un FlightServer empezo a rechazar
+      # pedidos con 503 porque su mailbox supero el limite (load shedding).
+      - alert: VueloSaturado
+        expr: sum(rate(levantar_flight_operations_total{result="overloaded"}[30s])) > 0
+        for: 5s
+        labels:
+          severity: warning
+          servicio: levantar
+        annotations:
+          summary: "Un vuelo esta rechazando pedidos (mailbox saturado)"
+          description: >
+            Algún FlightServer supero el limite de pedidos en cola y empezo a
+            responder 503 {{ $labels.result }}. Pedidos rechazados por segundo:
+            {{ printf "%.2f" $value }}.
+
+      # Pedidos por segundo en todo el cluster. El umbral es alto a proposito:
+      # es la alerta de "pico", no la de actividad normal.
+      - alert: PicoDeDemanda
+        expr: sum(rate(levantar_http_requests_total[30s])) > 500
+        for: 10s
+        labels:
+          severity: warning
+          servicio: levantar
+        annotations:
+          summary: "Pico de demanda: mas de 500 pedidos por segundo"
+          description: >
+            El cluster esta recibiendo {{ printf "%.0f" $value }} pedidos por
+            segundo (promedio de 30 s). Umbral: 500.
+
+      # Cola acumulada en algun vuelo, antes de llegar al rechazo. Es el aviso
+      # temprano: si esto sube, el VueloSaturado viene despues.
+      - alert: ColaAcumulada
+        expr: max(levantar_flight_mailbox_len) > 100
+        for: 10s
+        labels:
+          severity: info
+          servicio: levantar
+        annotations:
+          summary: "Un vuelo acumula mas de 100 pedidos en cola"
+          description: >
+            El vuelo con mas cola tiene {{ printf "%.0f" $value }} pedidos
+            esperando. El limite de rechazo es 1000.
+
+      # Errores 5xx: no es un pico, pero aparece cuando el sistema esta
+      # vencido (503 por no_quorum, por overload, o bugs). Vale la pena verlo.
+      - alert: Errores5xx
+        expr: |
+          sum(rate(levantar_http_requests_total{status=~"5.."}[30s]))
+            / sum(rate(levantar_http_requests_total[30s])) > 0.1
+        for: 15s
+        labels:
+          severity: warning
+          servicio: levantar
+        annotations:
+          summary: "Mas del 10% de los pedidos da 5xx"
+          description: >
+            {{ $value | humanizePercentage }} de los pedidos de los ultimos
+            30 s terminaron en error 5xx.
+
+      # Un nodo dejo de responder. Puede ser una caida o una particion; en los
+      # dos casos el cluster sigue (CP), pero hay que saberlo. Si el nodo
+      # desaparece del DNS, la serie "up" desaparece con ella y nunca vale 0:
+      # por eso se cuenta cuantos nodos hay, no cuantos estan en 0.
+      - alert: NodoCaido
+        expr: count(up{job="levantar"} == 0) >= 1
+        for: 15s
+        labels:
+          severity: critical
+          servicio: levantar
+        annotations:
+          summary: "Nodo {{ $labels.instance }} no responde /metrics"
+          description: >
+            Hace mas de 15 s que no se puede scrapear este nodo. Puede estar
+            caido o particionado.
+
+      # Menos nodos de los esperados (uno se cae y desaparece del DNS). Con 3
+      # replicas en el compose, el cluster deberia verse siempre de a 3.
+      - alert: ClusterIncompleto
+        expr: count(up{job="levantar"}) < 3
+        for: 15s
+        labels:
+          severity: warning
+          servicio: levantar
+        annotations:
+          summary: "El cluster tiene menos de 3 nodos visibles"
+          description: >
+            Prometheus ve {{ printf "%.0f" $value }} nodo(s) con job
+            "levantar". Si un nodo se cae y desaparece del DNS, esta es la
+            alerta que lo detecta.

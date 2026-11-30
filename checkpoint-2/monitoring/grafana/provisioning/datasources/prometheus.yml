@@ -1,0 +1,12 @@
+# Fuente de datos de Grafana. Se carga sola al arrancar (provisioning).
+# El uid "prometheus" es el que usan los paneles del dashboard, no cambiarlo.
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false

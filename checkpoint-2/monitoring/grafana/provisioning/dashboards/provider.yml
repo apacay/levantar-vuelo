@@ -1,0 +1,17 @@
+# Dashboards que Grafana carga solo al arrancar (provisioning).
+# allowUiUpdates es false a proposito: el JSON del repo es la unica fuente de
+# verdad y Grafana lo recarga cada updateIntervalSeconds. Si fuera true (o si
+# alguien guarda el dashboard desde la UI), Grafana lo marca como "editado" y
+# deja de aplicarle los cambios del archivo.
+apiVersion: 1
+
+providers:
+  - name: levantar
+    orgId: 1
+    folder: Levantar Vuelo
+    folderUid: levantar
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 5
+    options:
+      path: /var/lib/grafana/dashboards
