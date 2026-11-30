@@ -38,7 +38,10 @@ defmodule LevantarVuelo.ParamsTest do
 
       assert {:ok, %{date: nil, month: nil}} = Params.alert(base)
       assert {:ok, %{date: ~D[2026-12-20]}} = Params.alert(Map.put(base, "date", "2026-12-20"))
-      assert {:ok, %{month: {2026, 12}}} = Params.alert(Map.put(base, "month", %{"year" => 2026, "month" => 12}))
+
+      assert {:ok, %{month: {2026, 12}}} =
+               Params.alert(Map.put(base, "month", %{"year" => 2026, "month" => 12}))
+
       assert {:error, _} = Params.alert(Map.put(base, "month", %{"year" => 2026, "month" => 13}))
     end
   end

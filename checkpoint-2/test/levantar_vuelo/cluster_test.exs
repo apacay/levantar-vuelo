@@ -20,7 +20,9 @@ defmodule LevantarVuelo.ClusterTest do
     id = create_flight(p1, %{window: 2, aisle: 2, middle: 2})
 
     {:ok, "r1"} = TestCluster.call(p1, FlightServer, :reserve, [id, "u1", "r1"])
-    {:ok, asientos} = TestCluster.call(p1, FlightServer, :assign_seats, [id, "r1", [:window, :aisle]])
+
+    {:ok, asientos} =
+      TestCluster.call(p1, FlightServer, :assign_seats, [id, "r1", [:window, :aisle]])
 
     # Se cae el nodo donde vive el vuelo
     {:ok, %{node: primary, epoch: 1}} = TestCluster.call(p1, FlightServer, :location, [id])
@@ -42,7 +44,9 @@ defmodule LevantarVuelo.ClusterTest do
     assert flight.reservations["r1"].seats == asientos
     assert flight.available == %{window: 1, aisle: 1, middle: 2}
 
-    assert {:ok, %{epoch: 2, node: new_primary}} = TestCluster.call(survivor, FlightServer, :location, [id])
+    assert {:ok, %{epoch: 2, node: new_primary}} =
+             TestCluster.call(survivor, FlightServer, :location, [id])
+
     assert new_primary != primary
   end
 
@@ -62,11 +66,24 @@ defmodule LevantarVuelo.ClusterTest do
 
   test "una alerta creada en un nodo se ve desde los otros", %{peers: peers} do
     [{p1, _}, _, {p3, _}] = peers
-    alert = Alert.new(%{id: "a1", user_id: "u1", origin: "EZE", destination: "MAD", date: nil, month: nil})
+
+    alert =
+      Alert.new(%{
+        id: "a1",
+        user_id: "u1",
+        origin: "EZE",
+        destination: "MAD",
+        date: nil,
+        month: nil
+      })
+
     {:ok, _} = TestCluster.call(p1, AlertIndex, :add, [alert])
 
     vuelo = %{origin: "EZE", destination: "MAD", departs_at: ~U[2026-12-20 22:00:00Z]}
-    eventually(fn -> TestCluster.call(p3, AlertIndex, :matching_users, [vuelo]) == {:ok, ["u1"]} end)
+
+    eventually(fn ->
+      TestCluster.call(p3, AlertIndex, :matching_users, [vuelo]) == {:ok, ["u1"]}
+    end)
   end
 
   test "el aviso llega al usuario conectado a otro nodo que el del vuelo", %{peers: peers} do
@@ -96,7 +113,10 @@ defmodule LevantarVuelo.ClusterTest do
 
     {:ok, "r1"} = TestCluster.call(p1, FlightServer, :reserve, [id, "u1", "r1"])
     {:ok, _} = TestCluster.call(p1, FlightServer, :assign_seats, [id, "r1", [:window]])
-    {:ok, %{node: primary, replicas: replicas, version: 2}} = TestCluster.call(p1, FlightServer, :location, [id])
+
+    {:ok, %{node: primary, replicas: replicas, version: 2}} =
+      TestCluster.call(p1, FlightServer, :location, [id])
+
     assert length(replicas) == 3
 
     # Se cae un nodo que tiene copia, que no sea el primario (para que el vuelo no migre)
@@ -123,7 +143,9 @@ defmodule LevantarVuelo.ClusterTest do
 
     # Lo que recibió es lo último confirmado: las dos compras están (la segunda
     # se hizo con 2 nodos, después de la caída), con la versión 3.
-    {stamp, copy} = TestCluster.call(revived, LevantarVuelo.ReplicaStore, :copies, []) |> Map.fetch!(id)
+    {stamp, copy} =
+      TestCluster.call(revived, LevantarVuelo.ReplicaStore, :copies, []) |> Map.fetch!(id)
+
     assert stamp == {1, 3}
     assert copy.reservations["r1"].status == :confirmed
     assert copy.reservations["r2"].status == :pending
@@ -134,13 +156,19 @@ defmodule LevantarVuelo.ClusterTest do
 
   # El otro caso del plan: entra un nodo nuevo (escalar de 3 a 4) y pasa a ser
   # uno de los 3 destinos de algunos vuelos, sin tener sus copias.
-  test "un nodo nuevo recibe las copias de los vuelos de los que pasa a ser réplica", %{peers: peers} do
+  test "un nodo nuevo recibe las copias de los vuelos de los que pasa a ser réplica", %{
+    peers: peers
+  } do
     [{p1, _} | _] = peers
     # Varios vuelos: con rendezvous hashing, el nodo nuevo pasa a ser uno de los
     # 3 destinos de una parte de ellos (con 4 nodos y factor 3, tres cuartos)
     ids = for _ <- 1..20, do: create_flight(p1, %{window: 2, aisle: 2, middle: 2}, wait?: false)
     Process.sleep(1_000)
-    Enum.each(ids, &{:ok, "r1"} = TestCluster.call(p1, FlightServer, :reserve, [&1, "u1", "r1"]))
+
+    Enum.each(
+      ids,
+      &({:ok, "r1"} = TestCluster.call(p1, FlightServer, :reserve, [&1, "u1", "r1"]))
+    )
 
     {extra, extra_node} = TestCluster.add(peers)
     on_exit(fn -> TestCluster.stop(extra) end)
@@ -193,8 +221,14 @@ defmodule LevantarVuelo.ClusterTest do
     id
   end
 
-  # Reintenta `fun` cada 100 ms hasta que devuelva algo truthy (o 10 s)
-  defp eventually(fun, tries \\ 100) do
+  # Reintenta `fun` cada 100 ms hasta que devuelva algo truthy (o 20 s).
+  #
+  # 20 s y no 10: estos tests levantan VMs de verdad, y en la suite completa
+  # las del test anterior todavía se están apagando mientras arrancan las de
+  # este, compitiendo por CPU. Con 10 s el test de CP fallaba 1 de cada 3
+  # corridas por tiempo, no por una falla del sistema (verificado: aislado,
+  # el mismo escenario da :no_quorum sostenido desde el primer segundo).
+  defp eventually(fun, tries \\ 200) do
     case fun.() do
       result when result not in [nil, false] ->
         result

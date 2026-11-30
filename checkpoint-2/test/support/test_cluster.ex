@@ -84,6 +84,11 @@ defmodule LevantarVuelo.TestCluster do
         host: ~c"127.0.0.1",
         longnames: true,
         connection: :standard_io,
+        # Levantar una VM nueva implica cargar todas las deps (Horde, Bandit,
+        # Plug...) y con la máquina cargada los 5 s por defecto de :peer.start
+        # no alcanzan: el test falla con "exit: time out" de forma intermitente,
+        # sobre todo en la suite completa. 20 s es holgado sin tapar un cuelgue.
+        start_timeout: 20_000,
         # logger_level: sin los avisos de arranque de la VM (en Windows, uno por
         # cada línea rara del archivo hosts)
         args: [~c"-setcookie", ~c"levantar_test", ~c"-kernel", ~c"logger_level", ~c"warning" | code_paths()]
