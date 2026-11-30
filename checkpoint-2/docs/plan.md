@@ -30,7 +30,7 @@ Este checkpoint pasa el sistema de un nodo a un cluster Erlang de 3 nodos en Doc
 - Idempotencia de `assign_seats`, límite de mailbox y validación de body (400).
 - Tests multi-nodo y un script de caos.
 
-**No entra (queda para el final):** Prometheus/Grafana, k6, inbox persistente de notificaciones.
+**No entra (queda para el final):** k6, inbox persistente de notificaciones. Prometheus/Grafana se agregó el 30/11 en la entrega final (`monitoring/`, ver [tradeoffs](tradeoffs.md#15-monitoreo-de-picos-prometheus--grafana-en-un-compose-aparte)).
 
 ---
 
@@ -98,6 +98,8 @@ Cae el nodo A  →  Horde arranca el FlightServer del vuelo en el nodo B
 Por qué hace falta leer de 2 nodos: la escritura llegó a 2 de 3 y la lectura toca 2 de 3, así que **siempre se solapan en al menos un nodo**, y ese nodo tiene la versión confirmada más nueva (R + W > N, con N = 3).
 
 ### Límite: sin re-replicación
+
+> **Resuelto el 29/11:** este límite ya no aplica. Se implementó `ReplicaKeeper`, que completa las copias faltantes cuando entra o sale un nodo (ver [tradeoffs, sección 13](tradeoffs.md)). El texto de abajo queda como registro del problema que motivó la solución.
 
 Las copias solo se escriben cuando el vuelo cambia. No hay nada que complete copias que faltan:
 
@@ -276,7 +278,7 @@ Orden pensado para que cada hito se pueda verificar solo.
   - [x] **Tests multi-nodo con `:peer`** (hecho el 26/10). `test/support/test_cluster.ex` levanta 3 VMs de Erlang con la app completa y la config de producción (factor 3, quórums de 2), manejadas por entrada/salida estándar para que el nodo de los tests no se sume al cluster. `cluster_test.exs` (4 tests, unos 23 s): el vuelo sobrevive a la caída de su nodo con sus compras y época 2; con un solo nodo vivo, reservar da `:no_quorum`; una alerta creada en un nodo se ve desde otro; el aviso de vuelo agotado llega a un usuario escuchando en otro nodo. Corren con `mix test`; `mix test --exclude cluster` los saltea. En total quedan 71 tests.
     - **Hallazgo:** al principio los tests que matan nodos fallaban casi siempre. Horde le cuenta a los otros nodos qué procesos tiene cada `sync_interval` (300 ms por defecto), y los tests mataban el nodo a los pocos ms de crear el vuelo: los sobrevivientes no sabían que existía y nadie lo reiniciaba. Es un límite real (documentado en tradeoffs). Se bajó el `sync_interval` del `DynamicSupervisor` a 100 ms, y los tests esperan 1 s después de crear el vuelo. Se probó un "reviver" de vuelos huérfanos (`FlightKeeper`) y se descartó por complejo para el TP.
     - De paso, `POST /flights` responde 201 recién cuando el vuelo está replicado en quórum (antes respondía apenas arrancaba el proceso).
-  - [x] **Script de caos → reemplazado.** El test multi-nodo de failover verifica automáticamente que una compra confirmada sobrevive a la caída de su nodo, y la demo manual está en el README (sección 6), con `/location` y el plano de control. Un script con carga continua queda para la entrega final, junto con k6.
+  - [x] **Script de caos → reemplazado.** El test multi-nodo de failover verifica automáticamente que una compra confirmada sobrevive a la caída de su nodo, y la demo manual está en el README (sección 6), con `/location` y el plano de control. La carga continua se hizo el 30/11 con el generador del simulador (`monitoring/demo-pico.mjs`), medido desde Grafana.
   - [x] **Plano de control** (`control/`, hecho el 26/10). Proyecto Elixir aparte, en su propio contenedor en `127.0.0.1:4001`, con el socket de Docker montado. `GET /nodes` lista los nodos; `POST /nodes/:container/kill|stop|start` actúa sobre uno; `POST /nodes/start` levanta todos los parados. Solo acepta contenedores con `com.docker.compose.service=app` del mismo proyecto (el proyecto lo lee de sus propias etiquetas), así que no puede tocar nginx ni contenedores de otros proyectos. Está en la colección de Postman. Verificado: kill → el vuelo pasa a otro contenedor con época + 1; `POST /nodes/start` lo levanta; `stop` apaga en orden en 1,75 s y el vuelo se recupera en otro nodo con sus reservas. Es la base del autoscaler: falta crear contenedores nuevos (escalar), que no es lo mismo que levantar uno parado.
   - [x] **Documentación:** [`docs/tradeoffs.md`](tradeoffs.md) (decisiones y límites conocidos), [`README.md`](../README.md) del checkpoint y [`docs/diagrama-actores.html`](diagrama-actores.html).
 

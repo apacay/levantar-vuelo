@@ -241,10 +241,45 @@ Para cada copia local, mira si a alguno de los nodos que deberían tenerla le fa
 
 ---
 
+## 15. Monitoreo de picos: Prometheus + Grafana en un compose aparte
+
+**Decisión: el stack de monitoreo va en `monitoring/docker-compose.yml`, separado del `docker-compose.yml` principal, y se suma con dos `-f`.**
+
+```bash
+docker compose -f docker-compose.yml -f monitoring/docker-compose.yml up -d
+```
+
+**Por qué:**
+- Es opcional. Para la API alcanza con el compose principal; el monitoreo se agrega cuando se quiere ver.
+- No toca la configuración de `app`, `nginx` ni `control`.
+- Prometheus necesita resolver el nombre `app` en la red de Docker para descubrir los nodos. Al estar en el mismo proyecto de compose, lo resuelve sin configurar nada.
+
+**Cómo se arma:**
+- **Prometheus** descubre los nodos por el DNS de Docker (`dns_sd_configs` sobre `app`) y los scrapea directo a su IP cada 1 s. Nunca por nginx: las métricas son por nodo y nginx balancearía cada muestra a un nodo distinto.
+- **Grafana** carga la fuente de datos y el dashboard desde archivos (`provisioning`), sin configurar nada en la UI. `allowUiUpdates` queda en `false`: el JSON del repo es la única fuente de verdad.
+- **Alertmanager** recibe las alertas y las agrupa en su pantalla. No envía notificaciones.
+- Los tres puertos (3000, 9090, 9093) se publican solo en `127.0.0.1`.
+
+**Alertas (`prometheus/rules.yml`), pensadas para que cada una avise cuando le toca:**
+
+| Alerta | Condición | Qué significa |
+|---|---|---|
+| `ColaAcumulada` | cola máxima > 100 durante 10 s | Un vuelo empieza a acumular pedidos: aviso temprano |
+| `VueloSaturado` | rechazos `overloaded` > 0 durante 5 s | Un vuelo llegó al límite de mailbox y rechaza con 503 |
+| `Errores5xx` | más del 10% de los pedidos da 5xx | El sistema está devolviendo errores de forma sostenida |
+| `PicoDeDemanda` | más de 500 pedidos/s durante 10 s | El pico es real y se sostiene, no es un instante |
+| `NodoCaido` / `ClusterIncompleto` | un nodo no responde / hay menos de 3 | Caída o partición: el cluster sigue (CP) pero hay que saberlo |
+
+**Medido (30/11, 3 nodos, un vuelo):** un pico de 800 reservas/s durante 60 s. Los primeros 5 s entran todos (`201`); cuando la cola llega a 1000 el sistema se estabiliza en **~150 reservas confirmadas por segundo** y rechaza el resto con `503 overloaded`. Ese 150/s es la capacidad real de un vuelo: cada reserva espera el quórum de réplicas. Al terminar el pico, cola y alertas vuelven a 0 y el vuelo queda consistente (14.176 reservas = versión 14.176, 3 copias). El límite de mailbox no perdió ninguna venta: los rechazos son limpios, el cliente puede reintentar.
+
+**Costo:** tres contenedores más (Prometheus, Grafana, Alertmanager) y una retención corta (2 h). Es para ver el sistema en vivo, no para guardar historia.
+
+---
+
 ## Pendiente para la entrega final
 
 | Tema | Notas |
 |---|---|
-| Pruebas de carga con k6 | Ver cuándo aparece el límite de mailbox |
+| Pruebas de carga con k6 | El límite de mailbox **se midió** con el generador de carga del simulador (sección 15): ~150 reservas/s por vuelo con quórum. k6 agregaría percentiles y un reporte formal. |
 | Inbox persistente de notificaciones | Hoy los avisos son best-effort |
 | Autoscaling | Kubernetes (HPA) o extender el plano de control. Ojo: los nodos tienen estado. Hay que bajarlos de a uno y dar tiempo al `ReplicaKeeper` a completar las copias en los otros nodos (hasta 5 s). |
