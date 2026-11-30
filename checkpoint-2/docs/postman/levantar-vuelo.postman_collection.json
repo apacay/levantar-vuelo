@@ -52,7 +52,9 @@
                 "exec": [
                   "pm.test('200 con el estado del vuelo', function () {",
                   "  pm.response.to.have.status(200);",
-                  "  pm.expect(pm.response.json()).to.have.property('reservations_count');",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.property('reservations_count');",
+                  "  pm.expect(body.aircraft_type).to.eql('Boeing 737');",
                   "});"
                 ]
               }
@@ -413,6 +415,35 @@
               "host": ["{{control_url}}"],
               "path": ["nodes", "checkpoint-2-nginx-1", "stop"]
             }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Metricas",
+      "item": [
+        {
+          "name": "Ver metricas (200)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 con el texto de exposicion de Prometheus', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  pm.expect(pm.response.headers.get('content-type')).to.include('text/plain');",
+                  "  pm.expect(pm.response.text()).to.include('levantar_flights_active');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "description": "Cada nodo expone sus propias metricas. Por nginx contesta el nodo que toque: para ver las de uno en particular hay que pegarle a su contenedor.",
+            "url": { "raw": "{{base_url}}/metrics", "host": ["{{base_url}}"], "path": ["metrics"] }
           }
         }
       ]

@@ -1,6 +1,14 @@
-# Notas internas de trabajo (subcarpetas de docs/). No son parte del proyecto.
+# Notas internas de trabajo del docs/ de la raíz. No son parte del proyecto.
 # Los archivos sueltos de docs/ si forman parte del proyecto.
+#
+# El patron tiene una barra en el medio, asi que git lo ancla a esta carpeta:
+# NO alcanza a checkpoint-*/docs/, donde si hay subcarpetas que son parte del
+# proyecto (docs/postman/). Las notas internas de ahi se listan aparte.
 docs/*/
+
+# Notas de trabajo de los agentes (planes, especificaciones y maquetas).
+# En cualquier carpeta: es el nombre que usa la herramienta.
+**/docs/superpowers/
 
 # Overrides locales de Docker Compose (dependen de la red de cada uno)
 docker-compose.override.yml

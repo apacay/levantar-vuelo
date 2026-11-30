@@ -176,7 +176,42 @@ control/                     plano de control (proyecto aparte, puerto 4001)
 
 ## 5. API HTTP
 
-Los endpoints del checkpoint 1 siguen igual ([checkpoint-1/README.md](../checkpoint-1/README.md#5-api-http--endpoints-y-ejemplos)). Lo nuevo:
+Los endpoints del checkpoint 1 siguen igual ([checkpoint-1/README.md](../checkpoint-1/README.md#5-api-http--endpoints-y-ejemplos)), con un cambio en el body de `POST /flights`. Lo nuevo:
+
+### Publicar un vuelo: `aircraft_type` es obligatorio
+
+El enunciado pide que la aerolínea informe el tipo de avión. Es un campo de texto más en el body, y sin él la respuesta es 400.
+
+```bash
+curl -X POST localhost:4000/flights -H 'content-type: application/json' -d '{
+  "id": "AR1",
+  "airline": "Aerolineas",
+  "aircraft_type": "Boeing 737",
+  "origin": "EZE",
+  "destination": "MAD",
+  "departs_at": "2026-12-20T22:00:00Z",
+  "offer_ends_at": "2099-01-01T00:00:00Z",
+  "capacity": { "window": 2, "aisle": 2, "middle": 1 }
+}'
+# → 201 {"flight_id":"AR1","notified_users":0}
+
+curl localhost:4000/flights/AR1
+# → 200 {"id":"AR1","airline":"Aerolineas","aircraft_type":"Boeing 737",
+#        "status":":open","available":{"window":2,"aisle":2,"middle":1},
+#        "reservations_count":0}
+```
+
+### Métricas para Prometheus
+
+```bash
+curl localhost:4000/metrics
+# → 200 texto de exposición (formato 0.0.4)
+# levantar_http_requests_total{method="POST",route="/flights",status="201"} 1
+# levantar_flight_operations_total{flight_id="AR1",op="reserve",result="ok"} 80
+# levantar_flights_active 1
+```
+
+Cada nodo expone las suyas: hay que scrapear los contenedores, no el nginx. El total del cluster sale en PromQL con `sum(...)`. Qué expone y por qué está en [docs/tradeoffs.md](docs/tradeoffs.md) (sección 14).
 
 ### Ver dónde vive un vuelo
 
@@ -247,7 +282,7 @@ Para ver los avisos entre nodos, dejar abierto `curl -N localhost:4000/users/u1/
 ## 7. Tests
 
 ```bash
-mix test                    # todo: 71 tests, menos de un minuto
+mix test                    # todo: 102 tests, menos de un minuto
 mix test --exclude cluster  # sin los multi-nodo: unos segundos
 ```
 

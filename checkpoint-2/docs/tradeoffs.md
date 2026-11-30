@@ -179,7 +179,8 @@ Los asientos pasan por una lista blanca en vez de `String.to_atom/1`. Los átomo
 
 | Límite | Qué pasa | Por qué lo aceptamos |
 |---|---|---|
-| **Vuelo huérfano** | Si el nodo de un vuelo se cae menos de ~100 ms después de crearlo, Horde no llegó a avisar a los otros nodos y nadie lo reinicia: 404 para siempre, aunque los datos estén en las réplicas. | Lo encontramos con los tests multi-nodo. Se puede resolver con un proceso que revise las réplicas y reviva los vuelos sin proceso; lo probamos y lo descartamos por complejo para el TP. |
+| **Vuelo huérfano** | Si el nodo de un vuelo se cae menos de ~100 ms después de crearlo, Horde no llegó a avisar a los otros nodos y nadie lo reinicia. Como su copia sí quedó en las réplicas, responde **503 "reintentá" para siempre**: el cliente reintenta algo que no va a volver. | Lo encontramos con los tests multi-nodo. Se puede resolver con un proceso que revise las réplicas y reviva los vuelos sin proceso; lo probamos y lo descartamos por complejo para el TP. |
+| **404 vs 503 depende del nodo** | Para decidir entre "no existe" (404) y "se está recuperando" (503), el nodo que atiende mira si **él** guarda una copia. Con 3 nodos y factor 3 todos son réplica de todo y siempre acierta; con más nodos que `factor`, un vuelo en recuperación da 503 en los nodos que tienen la copia y 404 en los que no. | Preguntarles a los otros nodos costaría un `multi_call` en cada 404, que es justo el pedido más fácil de inundar. |
 | **Lecturas sin quórum** | `GET /flights/:id` contesta desde la memoria del primario. En una partición, un primario aislado puede devolver datos viejos. | Las escrituras sí son CP, que es lo que protege de la doble venta. |
 | **Dos nodos caídos** | Con 1 de 3 nodos no se confirma nada (503). | Es la elección CP. |
 | **Un `ReplicaStore` por nodo** | Todas las copias de un nodo pasan por un solo proceso, que puede ser un cuello de botella. | Alcanza para la carga del TP. Se podría partir en varios procesos o usar ETS. |
@@ -195,14 +196,18 @@ Las copias de un vuelo solo se escriben cuando el vuelo cambia. Un nodo que vuel
 
 **Decisión: un proceso por nodo (`ReplicaKeeper`) revisa cada 5 s las copias que guarda y reenvía las que falten.**
 
-Para cada copia local, mira si a alguno de los nodos que deberían tenerla le falta, y se la manda con el mismo sello `{época, versión}`.
+Para cada copia local, primero pregunta a los nodos que deberían tenerla **qué sello tienen** (solo el sello: no viaja el vuelo). Si a ninguno le falta, no escribe nada. Si a alguno le falta, recién ahí manda la copia con el mismo sello `{época, versión}`.
+
+La escritura va a todos los destinos, no solo a los que les falta: así sigue pasando por el fencing de cada uno. Quien ya tiene esa copia la recibe como repetida y contesta `:ok` sin cambiar nada.
 
 **Por qué es seguro por construcción:**
 - Solo reenvía copias que ya están confirmadas, sin cambiar el sello. No es un cambio del vuelo.
 - El `ReplicaStore` de destino aplica fencing: si ya vio una época más nueva, rechaza con `:stale_epoch` y el keeper descarta esa copia. No puede pisar nada.
 - No reemplaza al `FlightServer`: el keeper nunca escribe un estado nuevo.
 
-**Costo:** un sondeo cada 5 s por nodo que lee el `ReplicaStore` local y, si falta algo, hace una escritura a réplicas. Con todo completo, no escribe nada.
+**Costo:** cada 5 s, por nodo, una lectura del `ReplicaStore` local y un pedido de sellos por vuelo. Con todo completo no escribe nada: ni tráfico de vuelos, ni filas nuevas en `levantar_replication_writes_total`, ni líneas en el log.
+
+Es a propósito que el sondeo compare sellos antes de escribir. Reenviar todo en cada paso sería más corto de escribir, pero movería cada `Flight` entero (con sus reservas) a los 3 destinos cada 5 s, y todo eso pasa por el único `ReplicaStore` de cada nodo, que ya es el cuello de botella conocido.
 
 **Alternativa descartada: hacerlo dentro del `FlightServer`.** Cada vuelo revisaría sus propias réplicas al cambiar el cluster. Lo probamos (está en el historial) y lo sacamos: mezclaba dos responsabilidades y hacía el `FlightServer` más difícil de leer. Un proceso aparte es más simple y cubre también los vuelos cerrados, que igual necesitan su copia final completa.
 
@@ -232,6 +237,10 @@ Para cada copia local, mira si a alguno de los nodos que deberían tenerla le fa
 | `levantar_replication_writes_total` | counter | Escrituras a réplicas por resultado |
 
 **Cardinalidad acotada:** la ruta sale de `conn.private.plug_route`, que Plug setea con los `:id` como placeholder. `/flights/AR1` y `/flights/AR2` caen en la misma serie `/flights/:id`. El `flight_id` sí es un label por vuelo: es la única serie de cardinalidad alta.
+
+Para que esa serie no crezca sin techo, el `FlightServer` llama a `Metrics.forget_flight/1` en su `terminate/2`: cuando el vuelo se retira por fencing porque el primario pasó a otro nodo, este nodo borra sus filas (las cuenta el nodo nuevo). Prometheus trata bien que una serie desaparezca. No hace falta en los otros casos: si el proceso se cae y Horde lo reinicia acá mismo, el nuevo sigue usando las mismas filas, y si se cae el nodo las tablas se van con él.
+
+**Una métrica no puede voltear un pedido:** entre que el proceso `Metrics` muere y el supervisor lo reinicia, las tablas no existen y `:ets` levanta `ArgumentError`. Las funciones del módulo lo atrapan y devuelven el valor neutro. Sin eso, un `FlightServer` se caería *después* de haber replicado el cambio y *sin* contestarle al cliente, que vería un error por una reserva que en realidad quedó confirmada.
 
 **Resumen y no histograma:** un histograma con buckets requiere una tabla por bucket y un arreglo por serie. El enunciado no pide percentiles; el promedio con `rate(_sum)/rate(_count)` alcanza para ver la latencia.
 

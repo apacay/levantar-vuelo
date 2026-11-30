@@ -12,9 +12,17 @@ Cada checkpoint tiene su propia carpeta con el proyecto completo tal como quedó
 |---|---|---|---|
 | 1 | 08/10 | 🔖 v1 | [checkpoint-1/](checkpoint-1/) |
 | 2 | 29/10 | ✅ Listo para entregar | [checkpoint-2/](checkpoint-2/) |
-| Final | 13/12 | 🔜 Pendiente | — |
+| Final | 13/12 | ✅ Listo para entregar | [checkpoint-kubernetes/](checkpoint-kubernetes/), [checkpoint-raft/](checkpoint-raft/), [simulador/](simulador/) |
 
 Dentro de cada carpeta hay un `docs/` con las decisiones de diseño y el debate del equipo.
+
+La entrega final suma tres carpetas sobre el checkpoint 2, cada una con su README:
+
+| Carpeta | Qué es |
+|---|---|
+| [checkpoint-kubernetes/](checkpoint-kubernetes/) | El mismo sistema desplegado en Kubernetes (kind): manifiestos en `k8s/`, descubrimiento por DNS con `libcluster` y la cookie de Erlang en un Secret |
+| [checkpoint-raft/](checkpoint-raft/) | La réplica hecha a mano reemplazada por consenso Raft con la librería `ra`: cada vuelo es un grupo de 3 miembros. Suma sitio de contingencia, rebalanceo y un laboratorio con dashboard en vivo y fallas inyectables |
+| [simulador/](simulador/) | Generador de carga contra un vuelo del checkpoint 2, para ver el límite de mailbox y qué pasa mientras un nodo se recupera |
 
 ---
 
