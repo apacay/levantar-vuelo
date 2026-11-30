@@ -179,12 +179,65 @@ Los asientos pasan por una lista blanca en vez de `String.to_atom/1`. Los átomo
 
 | Límite | Qué pasa | Por qué lo aceptamos |
 |---|---|---|
-| **Sin re-replicación** | Un nodo que vuelve de una caída (o uno nuevo) no tiene las copias. Las recibe recién con la próxima escritura de cada vuelo. Si mientras tanto se cae otro nodo, se puede perder lo último de un vuelo. | Se implementó y se sacó para que el `FlightServer` se entienda mejor. En sistemas reales se llama *anti-entropía* o *read repair*. |
 | **Vuelo huérfano** | Si el nodo de un vuelo se cae menos de ~100 ms después de crearlo, Horde no llegó a avisar a los otros nodos y nadie lo reinicia: 404 para siempre, aunque los datos estén en las réplicas. | Lo encontramos con los tests multi-nodo. Se puede resolver con un proceso que revise las réplicas y reviva los vuelos sin proceso; lo probamos y lo descartamos por complejo para el TP. |
 | **Lecturas sin quórum** | `GET /flights/:id` contesta desde la memoria del primario. En una partición, un primario aislado puede devolver datos viejos. | Las escrituras sí son CP, que es lo que protege de la doble venta. |
 | **Dos nodos caídos** | Con 1 de 3 nodos no se confirma nada (503). | Es la elección CP. |
 | **Un `ReplicaStore` por nodo** | Todas las copias de un nodo pasan por un solo proceso, que puede ser un cuello de botella. | Alcanza para la carga del TP. Se podría partir en varios procesos o usar ETS. |
 | **Nodos de diagnóstico** | Horde y la réplica cuentan cualquier nodo visible. Un `iex --remsh` común se vuelve miembro del cluster. | Para inspeccionar, conectarse con `--hidden`. |
+| **Re-replicación con retardo** | Un nodo que vuelve (o uno nuevo) recibe las copias recién en el próximo paso del `ReplicaKeeper`: hasta 5 s. En ese lapso ese vuelo tiene una copia menos. | 5 s es poco frente a la caída de un segundo nodo en el mismo lapso. Bajarlo aumenta el tráfico de fondo. |
+
+---
+
+## 13. Re-replicación: `ReplicaKeeper` (anti-entropía)
+
+**Problema:**
+Las copias de un vuelo solo se escriben cuando el vuelo cambia. Un nodo que vuelve de una caída arranca con el `ReplicaStore` vacío y no recibe nada hasta la próxima escritura de cada vuelo. Lo mismo le pasa a un nodo nuevo que, por rendezvous hashing, pasa a ser uno de los 3 destinos de un vuelo. Mientras tanto, ese vuelo tiene una copia menos de la que debería.
+
+**Decisión: un proceso por nodo (`ReplicaKeeper`) revisa cada 5 s las copias que guarda y reenvía las que falten.**
+
+Para cada copia local, mira si a alguno de los nodos que deberían tenerla le falta, y se la manda con el mismo sello `{época, versión}`.
+
+**Por qué es seguro por construcción:**
+- Solo reenvía copias que ya están confirmadas, sin cambiar el sello. No es un cambio del vuelo.
+- El `ReplicaStore` de destino aplica fencing: si ya vio una época más nueva, rechaza con `:stale_epoch` y el keeper descarta esa copia. No puede pisar nada.
+- No reemplaza al `FlightServer`: el keeper nunca escribe un estado nuevo.
+
+**Costo:** un sondeo cada 5 s por nodo que lee el `ReplicaStore` local y, si falta algo, hace una escritura a réplicas. Con todo completo, no escribe nada.
+
+**Alternativa descartada: hacerlo dentro del `FlightServer`.** Cada vuelo revisaría sus propias réplicas al cambiar el cluster. Lo probamos (está en el historial) y lo sacamos: mezclaba dos responsabilidades y hacía el `FlightServer` más difícil de leer. Un proceso aparte es más simple y cubre también los vuelos cerrados, que igual necesitan su copia final completa.
+
+---
+
+## 14. Métricas: contadores en ETS, sin dependencias
+
+**Decisión: un módulo propio (`Metrics`) con contadores en tablas ETS públicas y un `GET /metrics` en formato de Prometheus.** Sin `PromEx`, `Telemetry` ni `Promex`.
+
+**Por qué:**
+- El enunciado pide exponer métricas, no una librería. Con ETS alcanza y no suma dependencias.
+- `:ets.update_counter` es una operación atómica que no pasa por ningún proceso: el router y cada `FlightServer` incrementan sin cuello de botella.
+- Un GenServer (`Metrics`) es dueño de las tablas y calcula los gauges en cada scrape; si muere, las tablas se recrean vacías.
+
+**Qué expone (todo por nodo):**
+
+| Métrica | Tipo | Qué mide |
+|---|---|---|
+| `levantar_http_requests_total` | counter | Pedidos por método, ruta normalizada y estado |
+| `levantar_http_request_duration_seconds` | summary | Latencia promedio por ruta (`_sum`/`_count`) |
+| `levantar_flights_active` | gauge | Vuelos con proceso vivo en este nodo |
+| `levantar_flight_mailbox_len` | gauge | Pedidos en cola por vuelo |
+| `levantar_flights_closed_total` | counter | Vuelos cerrados por `sold_out` o `expired` |
+| `levantar_flight_operations_total` | counter | Operaciones por vuelo, operación y resultado |
+| `levantar_replicas_in_memory` | gauge | Copias en el `ReplicaStore` local |
+| `levantar_nodes_connected` | gauge | Otros nodos visibles |
+| `levantar_replication_writes_total` | counter | Escrituras a réplicas por resultado |
+
+**Cardinalidad acotada:** la ruta sale de `conn.private.plug_route`, que Plug setea con los `:id` como placeholder. `/flights/AR1` y `/flights/AR2` caen en la misma serie `/flights/:id`. El `flight_id` sí es un label por vuelo: es la única serie de cardinalidad alta.
+
+**Resumen y no histograma:** un histograma con buckets requiere una tabla por bucket y un arreglo por serie. El enunciado no pide percentiles; el promedio con `rate(_sum)/rate(_count)` alcanza para ver la latencia.
+
+**`/metrics` no se cuenta a sí mismo:** es el scrape de Prometheus, y contarlo infla el contador en cada lectura.
+
+**Costo:** cada pedido HTTP hace dos `update_counter` atómicos. En el camino caliente es despreciable.
 
 ---
 
@@ -192,8 +245,6 @@ Los asientos pasan por una lista blanca en vez de `String.to_atom/1`. Los átomo
 
 | Tema | Notas |
 |---|---|
-| Métricas con Prometheus y Grafana | |
 | Pruebas de carga con k6 | Ver cuándo aparece el límite de mailbox |
 | Inbox persistente de notificaciones | Hoy los avisos son best-effort |
-| Re-replicación | Ver límites conocidos |
-| Autoscaling | Kubernetes (HPA) o extender el plano de control. Ojo: los nodos tienen estado. Hay que bajarlos de a uno y, sin re-replicación, esperar a que los vuelos vuelvan a escribirse. |
+| Autoscaling | Kubernetes (HPA) o extender el plano de control. Ojo: los nodos tienen estado. Hay que bajarlos de a uno y dar tiempo al `ReplicaKeeper` a completar las copias en los otros nodos (hasta 5 s). |
