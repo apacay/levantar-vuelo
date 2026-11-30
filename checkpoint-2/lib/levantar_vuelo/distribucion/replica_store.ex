@@ -14,7 +14,7 @@ defmodule LevantarVuelo.ReplicaStore do
   """
   use GenServer
 
-  alias LevantarVuelo.Replicas
+  alias LevantarVuelo.{Metrics, Replicas}
 
   # ---------------------------------------------------------------------------
   # API pública — la llama el FlightServer, desde el nodo donde esté
@@ -37,9 +37,17 @@ defmodule LevantarVuelo.ReplicaStore do
       GenServer.multi_call(nodes, __MODULE__, {:put, flight_id, stamp, flight}, Replicas.timeout())
 
     cond do
-      Enum.any?(replies, &match?({_node, {:error, :stale_epoch}}, &1)) -> {:error, :stale_epoch}
-      length(replies) >= Replicas.write_quorum() -> {:ok, Enum.map(replies, &elem(&1, 0))}
-      true -> {:error, :no_quorum}
+      Enum.any?(replies, &match?({_node, {:error, :stale_epoch}}, &1)) ->
+        Metrics.inc(:replication_writes, result: "stale_epoch")
+        {:error, :stale_epoch}
+
+      length(replies) >= Replicas.write_quorum() ->
+        Metrics.inc(:replication_writes, result: "ok")
+        {:ok, Enum.map(replies, &elem(&1, 0))}
+
+      true ->
+        Metrics.inc(:replication_writes, result: "no_quorum")
+        {:error, :no_quorum}
     end
   end
 

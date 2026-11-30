@@ -107,4 +107,46 @@ defmodule LevantarVuelo.RouterTest do
 
     assert conn.status == 404
   end
+
+  # ---------------------------------------------------------------------------
+  # GET /metrics
+  # ---------------------------------------------------------------------------
+
+  test "GET /metrics devuelve el texto de exposición de Prometheus" do
+    LevantarVuelo.Metrics.reset()
+    conn(:get, "/flights/no-existe") |> Router.call(@opts)
+
+    conn = conn(:get, "/metrics") |> Router.call(@opts)
+
+    assert conn.status == 200
+    assert conn.resp_headers |> List.keyfind("content-type", 0) |> elem(1) =~ "text/plain"
+    # El pedido anterior quedó contado, con la ruta normalizada (sin el id)
+    assert conn.resp_body =~ ~S(levantar_http_requests_total{method="GET",route="/flights/:id",status="404"} 1)
+    assert conn.resp_body =~ "# TYPE levantar_http_requests_total counter"
+    # El scrape de /metrics no se cuenta a sí mismo: infla el contador en cada lectura
+    refute conn.resp_body =~ ~S(route="/metrics")
+  end
+
+  test "cada pedido HTTP cuenta en la métrica por metodo, ruta normalizada y estado" do
+    LevantarVuelo.Metrics.reset()
+
+    # Un id nuevo: no pisar el vuelo de los otros tests (el POST da 201, no 409)
+    vuelo = %{@vuelo | id: "fl_router_metrics"}
+    conn(:get, "/flights/a") |> Router.call(@opts)
+    conn(:get, "/flights/b") |> Router.call(@opts)
+    conn(:post, "/flights", vuelo) |> Router.call(@opts)
+
+    m = LevantarVuelo.Metrics
+    # Los dos ids distintos caen en la misma serie: la cardinalidad queda acotada
+    assert m.get(:http_requests, method: "GET", route: "/flights/:id", status: 404) == 2
+    assert m.get(:http_requests, method: "POST", route: "/flights", status: 201) == 1
+    # Y la latencia quedó registrada para esa ruta
+    assert m.count(:http_request_duration, route: "/flights") == 1
+  end
+
+  test "la ruta 404 desconocida también se cuenta" do
+    LevantarVuelo.Metrics.reset()
+    conn(:get, "/no-existe") |> Router.call(@opts)
+    assert LevantarVuelo.Metrics.get(:http_requests, method: "GET", route: "other", status: 404) == 1
+  end
 end
