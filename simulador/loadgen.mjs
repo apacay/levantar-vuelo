@@ -144,6 +144,7 @@ function cerrarSiTermino(tanda, alTerminar) {
 // inyectar; si no vienen, usa los globales.
 export function createLoadGen({ sender, setIntervalFn = setInterval, clearIntervalFn = clearInterval } = {}) {
   const tandas = new Map();
+  let siguienteId = 0;
 
   function frenar(tanda) {
     if (tanda.timer !== null) {
@@ -191,11 +192,14 @@ export function createLoadGen({ sender, setIntervalFn = setInterval, clearInterv
   // emite todos los vencidos. Así la tasa promedio es la configurada aunque
   // el timer se demore (en Windows un setInterval(1) tarda ~15 ms): un tick
   // atrasado emite el atraso entero en una ráfaga.
+  // El deadline se deriva del índice del token y no se acumula sumando: con
+  // rate 1500 el deadline del token 34 (33 incrementos de 1000/1500) daría
+  // 22.000000000000004 y un tick que cae exacto en t=22 ms lo perdería.
   function tick(tanda) {
     const transcurrido = Date.now() - tanda.startedAt;
     while (tanda.nextDue <= transcurrido && tanda.sent < tanda.limit) {
       lanzarToken(tanda);
-      tanda.nextDue += MS_POR_SEGUNDO / tanda.rate;
+      tanda.nextDue = (tanda.sent * MS_POR_SEGUNDO) / tanda.rate;
     }
     if (tanda.sent >= tanda.limit) {
       frenar(tanda);
@@ -205,7 +209,9 @@ export function createLoadGen({ sender, setIntervalFn = setInterval, clearInterv
 
   function start(config) {
     validarConfig(config);
-    const id = `t${tandas.size + 1}`;
+    // Contador monótono: un start que falla no hace que se repita un id.
+    siguienteId += 1;
+    const id = `t${siguienteId}`;
     const tanda = crearTanda(id, config, Date.now());
     tandas.set(id, tanda);
     try {

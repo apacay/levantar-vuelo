@@ -7,17 +7,33 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createLoadGen } from '../loadgen.mjs';
 
+// La función real, capturada antes de que ningún test la mockee.
+const realNow = Date.now;
+
 // Reloj falso: guarda el callback del intervalo de cada tanda y controla
-// `Date.now()` (vía `t.mock.method`, que se restaura solo al terminar el
-// test). El generador emite por deadline acumulado: cada token tiene su hora
-// de vencimiento (startedAt + n * 1000 / rate) y un tick emite todos los
+// `Date.now()` con `t.mock.method`, que Node restaura al terminar el test.
+// OJO: el mock se instala UNA sola vez por contexto de test. Si el mismo `t`
+// pidiera dos relojes y cada uno instalara el suyo, Node restauraría en LIFO
+// y al terminar quedaría instalado el primer fake en vez de la función real
+// (y todos los tests siguientes correrían con el reloj clavado). Por eso la
+// hora es una por contexto (`horasPorContexto`, un WeakMap sobre `t`): todos
+// los relojes de un mismo test comparten la misma `Date.now()`.
+// El generador emite por deadline acumulado: cada token tiene su hora de
+// vencimiento (startedAt + n * 1000 / rate) y un tick emite todos los
 // vencidos. `avanzar(ms)` mueve el reloj y dispara UN tick: si pasaron 15 ms
 // y la tasa es 2000/s, ese solo tick emite los 30 tokens atrasados.
+const horasPorContexto = new WeakMap();
 function crearRelojFalso(t) {
   const callbacks = new Set();
   const periodos = [];
-  let ahora = 1_000_000;
-  t.mock.method(Date, 'now', () => ahora);
+  let hora;
+  if (horasPorContexto.has(t)) {
+    hora = horasPorContexto.get(t);
+  } else {
+    hora = { ahora: 1_000_000 };
+    horasPorContexto.set(t, hora);
+    t.mock.method(Date, 'now', () => hora.ahora);
+  }
   return {
     periodos,
     setIntervalFn(fn, ms) {
@@ -30,7 +46,7 @@ function crearRelojFalso(t) {
     },
     // Deja pasar `ms` de reloj sin disparar ningún tick.
     pasar(ms) {
-      ahora += ms;
+      hora.ahora += ms;
     },
     // Un tick sin que pase tiempo.
     tick() {
@@ -40,7 +56,7 @@ function crearRelojFalso(t) {
     // Avanza el reloj `ms` y dispara un solo tick (lo que hace un setInterval
     // real que se demoró `ms`).
     avanzar(ms) {
-      ahora += ms;
+      hora.ahora += ms;
       for (const fn of [...callbacks]) fn();
     },
     activos() {
@@ -649,4 +665,89 @@ test('si setIntervalFn lanza, start propaga el error y no deja una tanda zombi',
   );
   assert.deepEqual(loadgen.list(), [], 'no queda ninguna tanda en la lista');
   assert.equal(reloj.activos(), 0, 'no quedó ningún intervalo activo');
+});
+
+test('el reloj falso no deja Date.now mockeado al terminar el test', (t) => {
+  // Dos harness sobre el MISMO contexto (el patrón del test de rate). Si cada
+  // uno instalara su mock, Node restauraría en LIFO y quedaría el primer fake.
+  const { loadgen: lg1, reloj: reloj1, pedidos: pedidos1 } = crearHarness(t);
+  const { loadgen: lg2, reloj: reloj2, pedidos: pedidos2 } = crearHarness(t);
+  assert.notEqual(reloj1, reloj2, 'son dos relojes distintos');
+  assert.ok(lg1 && lg2);
+
+  // Los dos relojes del mismo test comparten la hora (un solo Date.now()).
+  // Cada reloj dispara los callbacks que él registró, pero la hora es la misma.
+  lg1.start({ kind: 'reserve', rate: 1000, limit: 10, flightId: 'f1' });
+  lg2.start({ kind: 'reserve', rate: 1000, limit: 10, flightId: 'f2' });
+  reloj1.avanzar(1);
+  assert.equal(pedidos1.length, 2, 'el reloj 1 emite para su tanda');
+  assert.equal(pedidos2.length, 0, 'el reloj 2 no disparó sus callbacks');
+  reloj2.tick();
+  assert.equal(pedidos2.length, 2, 'pero al disparar ve la hora que avanzó el reloj 1');
+  assert.equal(pedidos1.length, 2, 'y no vuelve a emitir la tanda del reloj 1');
+
+  reloj2.avanzar(1);
+  assert.equal(pedidos2.length, 3, 'avanzar el reloj 2 mueve la hora compartida');
+  reloj1.tick();
+  assert.equal(pedidos1.length, 3, 'así que el reloj 1 ve el avance del reloj 2');
+
+  // Restaurar tiene que devolver la función REAL, no el primer fake.
+  t.mock.restoreAll();
+  assert.equal(Date.now, realNow, 'tras restoreAll, Date.now es la función real del sistema');
+});
+
+test('después del test de rate, Date.now vuelve a ser la función real', () => {
+  // Este test corre después del de rate (que usa dos harness). Si el mock se
+  // filtrara, Date.now seguiría clavado en un valor del reloj falso.
+  assert.equal(Date.now, realNow, 'Date.now no quedó mockeado por un test anterior');
+  const a = Date.now();
+  const b = Date.now();
+  assert.ok(b >= a, 'y el reloj avanza');
+  assert.ok(Math.abs(a - realNow()) < 5000, 'da la hora real del sistema');
+});
+
+test('reserve: el deadline no se corre por acumulación de flotante (rate 1500, t=22 ms exacto)', (t) => {
+  // 1000/1500 no es exacto en binario. El deadline del token 34 es la suma de
+  // 33 incrementos de 1000/1500 y da 22.000000000000004, así que un tick que
+  // cae exactamente en t=22 ms no lo emitía (quedaba para el tick siguiente).
+  // Con el deadline derivado del índice (33 * 1000 / 1500 = 22) sí se emite.
+  const { loadgen, reloj, pedidos } = crearHarness(t);
+  const id = loadgen.start({ kind: 'reserve', rate: 1500, limit: 1000, flightId: 'f1' });
+
+  reloj.avanzar(22);
+  // Vencen los tokens n con (n-1) * 1000 / 1500 <= 22  =>  n <= 34.
+  assert.equal(pedidos.length, 34, 'a los 22 ms exactos vencen 34 tokens, ni 33 ni 35');
+  assert.equal(loadgen.snapshot(id).sent, 34);
+
+  // Un tick después (t=23): vence solo el 35 (22.67 ms); el 36 vence a 23.33.
+  reloj.avanzar(1);
+  assert.equal(pedidos.length, 35, 'a los 23 ms vence uno más');
+  assert.deepEqual(
+    pedidos.slice(32, 35).map((p) => p.op.reservationId),
+    [`${id}-r33`, `${id}-r34`, `${id}-r35`],
+  );
+});
+
+test('los ids de tanda no se repiten después de un start que falló', (t) => {
+  const { reloj } = crearHarness(t);
+  let falla = true;
+  const loadgen = createLoadGen({
+    sender: () => new Promise(() => {}),
+    setIntervalFn: (fn, ms) => {
+      if (falla) throw new Error('no hay timers');
+      return reloj.setIntervalFn(fn, ms);
+    },
+    clearIntervalFn: reloj.clearIntervalFn,
+  });
+  assert.throws(() => loadgen.start({ kind: 'reserve', rate: 1000, limit: 1, flightId: 'f1' }), /no hay timers/);
+  falla = false;
+
+  const a = loadgen.start({ kind: 'reserve', rate: 1000, limit: 1, flightId: 'f1' });
+  const b = loadgen.start({ kind: 'reserve', rate: 1000, limit: 1, flightId: 'f1' });
+  assert.equal(a, 't2', 'el start fallido consumió el id t1; no se reutiliza');
+  assert.equal(b, 't3', 'el contador es monótono');
+  assert.deepEqual(
+    loadgen.list().map((s) => s.id),
+    ['t2', 't3'],
+  );
 });
