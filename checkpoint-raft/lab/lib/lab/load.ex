@@ -532,7 +532,7 @@ defmodule Lab.Load do
           url: "/flights",
           receive_timeout: 15_000,
           json: %{
-            id: id, airline: "Laboratorio", origin: "EZE", destination: "MAD",
+            id: id, airline: "Laboratorio", aircraft_type: "Boeing 737", origin: "EZE", destination: "MAD",
             departs_at: "2099-01-20T22:00:00Z", offer_ends_at: "2099-01-10T18:00:00Z",
             capacity: %{window: capacity, aisle: capacity, middle: capacity}
           }
