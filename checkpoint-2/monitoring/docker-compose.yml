@@ -1,0 +1,64 @@
+# Monitoreo del checkpoint 2: Prometheus + Grafana + Alertmanager.
+#
+# Es OPCIONAL y va aparte del docker-compose.yml principal, que no se toca.
+# Se suma con dos -f (desde checkpoint-2/):
+#
+#   docker compose -f docker-compose.yml -f monitoring/docker-compose.yml up -d
+#
+# Así Prometheus y Grafana quedan en la misma red de Docker que los nodos
+# "app", y pueden resolverlos por nombre. Para bajar solo el monitoreo:
+#
+#   docker compose -f docker-compose.yml -f monitoring/docker-compose.yml stop prometheus grafana alertmanager
+services:
+  # Recolecta /metrics de cada nodo cada 1 s. Descubre los nodos por el DNS de
+  # Docker (ver prometheus/prometheus.yml): scrapea directo a cada uno, nunca
+  # por nginx, porque las métricas son por nodo.
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    # OJO: en compose, "command" REEMPLAZA el comando de la imagen, no lo suma.
+    # La imagen arranca con --config.file=/etc/prometheus/prometheus.yml y
+    # --storage.tsdb.path=/prometheus. Si aca solo se pusieran los flags de
+    # retencion, Prometheus quedaria sin config y moriria al arrancar
+    # ("open prometheus.yml: no such file"). Por eso se repiten los dos.
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      # Poco almacenamiento y poca retencion: es para verlo en vivo, no para
+      # guardar historia.
+      - --storage.tsdb.retention.time=2h
+      - --storage.tsdb.retention.size=512MB
+    volumes:
+      - ./monitoring/prometheus:/etc/prometheus:ro
+    ports:
+      - "127.0.0.1:9090:9090"
+    depends_on:
+      - app
+
+  # Muestra el dashboard "Levantar Vuelo: picos de demanda", cargado solo al
+  # arrancar desde grafana/dashboards/. Usuario admin, clave admin (solo
+  # escucha en localhost).
+  grafana:
+    image: grafana/grafana:13.3.2
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_USERS_ALLOW_SIGN_UP=false
+      - GF_AUTH_ANONYMOUS_ENABLED=false
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      - prometheus
+
+  # Recibe las alertas de Prometheus y las agrupa en su pantalla
+  # (http://localhost:9093). No envía notificaciones.
+  alertmanager:
+    image: prom/alertmanager:v0.35.1
+    volumes:
+      - ./monitoring/alertmanager:/etc/alertmanager:ro
+    ports:
+      - "127.0.0.1:9093:9093"
+    depends_on:
+      - prometheus

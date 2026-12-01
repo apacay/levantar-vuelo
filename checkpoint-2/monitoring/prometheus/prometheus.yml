@@ -1,0 +1,42 @@
+# Prometheus para el checkpoint 2.
+#
+# Cada nodo de la app expone sus metricas en /metrics (puerto 4000). Son por
+# nodo, asi que se scrapea a cada uno directo: NUNCA por nginx, que balancea y
+# haria que cada muestra llegue de un nodo distinto sin saber cual.
+#
+# Los nodos se descubren solos por el DNS de Docker: preguntando por "app"
+# devuelve una IP por replica. Si se escala a 4 o un nodo se cae, la lista se
+# actualiza sola (refresh_interval), sin tocar este archivo.
+global:
+  scrape_interval: 1s
+  evaluation_interval: 1s
+
+# Las reglas van en un archivo al lado de esta config. Se nombra el archivo
+# directo y no un patron de carpeta: si el patron no encuentra nada,
+# Prometheus arranca con CERO reglas y sin avisar.
+rule_files:
+  - /etc/prometheus/rules.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
+scrape_configs:
+  - job_name: levantar
+    metrics_path: /metrics
+    dns_sd_configs:
+      - names:
+          - app
+        type: A
+        port: 4000
+        refresh_interval: 5s
+    # El nombre del target es la IP. Cada muestra trae ademas la etiqueta
+    # "instance" con esa IP: es lo que identifica al nodo en los paneles.
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]

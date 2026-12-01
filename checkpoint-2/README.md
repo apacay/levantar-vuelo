@@ -16,6 +16,7 @@ El plan de trabajo, hito por hito y con lo que se verificó en cada uno, está e
 4. [Estructura del código](#4-estructura-del-código)
 5. [API HTTP](#5-api-http)
 6. [Demo de failover](#6-demo-de-failover)
+6b. [Demo de picos (monitoreo)](#6b-demo-de-picos-monitoreo)
 7. [Tests](#7-tests)
 8. [Documentación](#8-documentación)
 
@@ -159,9 +160,11 @@ lib/levantar_vuelo/
 ├── flight_server.ex         actor del vuelo: réplica, recuperación, épocas, límite de mailbox
 ├── alert.ex                 dominio puro de alertas
 ├── alert_index.ex           alertas en un DeltaCrdt
+├── metrics.ex               contadores en ETS y GET /metrics en formato Prometheus
 ├── distribucion/
 │   ├── replicas.ex          en qué 3 nodos va cada vuelo (rendezvous hashing) y los quórums
 │   ├── replica_store.ex     guarda copias; rechaza épocas viejas (fencing)
+│   ├── replica_keeper.ex    re-replicación: completa copias faltantes al entrar o salir un nodo
 │   ├── crdt_neighbours.ex   mantiene los vecinos del CRDT al entrar o salir nodos
 │   └── notifier.ex          avisos: anotarse en la agenda de :pg y hacer send a los oyentes
 └── http/
@@ -170,6 +173,13 @@ lib/levantar_vuelo/
     ├── sse.ex               conexión SSE: escribe un evento por aviso
     └── safe_call.ex         GenServer.call que no tira abajo al que llama
 control/                     plano de control (proyecto aparte, puerto 4001)
+monitoring/                  monitoreo opcional de picos (sección 6b): compose aparte
+├── docker-compose.yml       Prometheus + Grafana + Alertmanager
+├── prometheus/              descubrimiento de nodos por DNS y reglas de alerta
+├── grafana/                 dashboard provisionado (build.mjs lo genera)
+├── alertmanager/            agrupa las alertas, sin notificaciones
+├── demo-pico.mjs            genera el pico de la demo con el loadgen del simulador
+└── check.ps1                valida todo antes de levantar
 ```
 
 ---
@@ -276,6 +286,49 @@ Con el cluster levantado, desde Postman (carpetas *Vuelos*, *Reservas* y *Contro
 6. **Levantar todo:** `POST localhost:4001/nodes/start`.
 
 Para ver los avisos entre nodos, dejar abierto `curl -N localhost:4000/users/u1/events` mientras se agota un vuelo donde `u1` tiene una reserva. La primera línea dice a qué nodo se conectó; con `/location` se ve que el vuelo vive en otro.
+
+---
+
+## 6b. Demo de picos (monitoreo)
+
+El monitoreo es opcional y va en un compose aparte: se suma al principal con dos `-f`. Con el cluster ya levantado, desde `checkpoint-2/`:
+
+```bash
+# 1. Levantar Prometheus + Grafana + Alertmanager
+docker compose -f docker-compose.yml -f monitoring/docker-compose.yml up -d
+
+# 2. Abrir el dashboard (admin / admin)
+#    http://localhost:3000/d/levantar-picos
+
+# 3. En otra terminal: un pico de 800 reservas/s durante 60 s sobre un vuelo
+node monitoring/demo-pico.mjs
+```
+
+Prometheus descubre los nodos solo (por el DNS de Docker), no hay que configurar nada. La primera vez tarda unos segundos en llenar las curvas.
+
+Qué se ve, en el orden en que pasa:
+
+1. **Tráfico** sube a 800 pedidos/s y se sostiene.
+2. **Cola** del vuelo se clava en 1000: es el límite de mailbox (`flight_max_mailbox`), el techo del load shedding.
+3. **Rechazos** con `503 overloaded`: el sistema se estabiliza en ~150 reservas confirmadas por segundo y rechaza el resto. No se cae, degrada.
+4. **Latencia** sube a ~1 s: cada reserva espera el quórum de réplicas.
+5. **Alertas** disparan en orden: `VueloSaturado` → `ColaAcumulada` → `Errores5xx` → `PicoDeDemanda`. Se ven arriba a la derecha del dashboard, en [Alertmanager](http://localhost:9093) y en [Prometheus](http://localhost:9090/alerts).
+6. Al terminar el pico, **todo vuelve a 0** y el vuelo queda consistente: `GET /flights/mon-pico` muestra las reservas confirmadas, sin pérdidas.
+
+Parámetros: `RATE`, `SEGUNDOS` y `FLIGHT` como variables de entorno (`RATE=1500 node monitoring/demo-pico.mjs`).
+
+Otros comandos:
+
+```bash
+# Validar la configuración antes de levantar (configs, puertos, dashboard y consultas)
+powershell -File monitoring/check.ps1
+
+# Regenerar el dashboard después de cambiar monitoring/grafana/build.mjs
+node monitoring/grafana/build.mjs
+
+# Bajar solo el monitoreo
+docker compose -f docker-compose.yml -f monitoring/docker-compose.yml stop prometheus grafana alertmanager
+```
 
 ---
 
